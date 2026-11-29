@@ -3,7 +3,7 @@
     <div class="panel__head">
       <div class="head-title">
         <h2>支出结构</h2>
-        <span class="head-badge tnum">{{ categories.length }} 类</span>
+        <span class="head-badge tnum">{{ ledger.activePeriodLabel }} · {{ categories.length }} 类</span>
       </div>
       <router-link to="/pie-chart" class="head-link">
         <span>明细</span>
@@ -33,7 +33,7 @@
         </div>
       </div>
 
-      <ul class="category-list">
+      <ul v-if="topCategories.length" class="category-list">
         <li
           v-for="(item, idx) in topCategories"
           :key="item.name"
@@ -48,6 +48,9 @@
           <strong class="category-row__val tnum">{{ formatMoney(item.value) }}</strong>
         </li>
       </ul>
+      <div v-else class="donut-empty">
+        <p>{{ ledger.activePeriodLabel }}暂无支出记录</p>
+      </div>
     </div>
   </section>
 </template>
@@ -57,12 +60,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import * as echarts from "echarts";
 import { Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
+import { MONEY_CHART_PALETTE_EXPENSE } from "@/styles/moneyColors";
 import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
 const { formatMoney } = utils;
 
-const palette = ["#E8807B", "#6D59FE", "#4CA4FF", "#6CDFB7", "#F2B05E", "#9CA3AF"];
+const palette = [...MONEY_CHART_PALETTE_EXPENSE];
 
 const chartContainer = ref<HTMLDivElement | null>(null);
 let chartInstance: echarts.ECharts | null = null;
@@ -70,12 +74,12 @@ let resizeObserver: ResizeObserver | null = null;
 const hoveredIndex = ref<number | null>(null);
 
 const totalExpense = computed(() =>
-  ledger.categoryBreakdown.reduce((sum, item) => sum + item.value, 0)
+  ledger.activeCategoryBreakdown.reduce((sum, item) => sum + item.value, 0)
 );
 
 const categories = computed(() => {
   const total = totalExpense.value || 1;
-  return ledger.categoryBreakdown.map((item) => ({
+  return ledger.activeCategoryBreakdown.map((item) => ({
     ...item,
     share: Number(((item.value / total) * 100).toFixed(1)),
   }));
@@ -106,9 +110,10 @@ function clearHighlight() {
 
 function renderChart() {
   if (!chartInstance) return;
+  const hasData = categories.value.length > 0;
   chartInstance.setOption(
     {
-      color: palette,
+      color: hasData ? palette : ["#ECEEF2"],
       tooltip: { show: false },
       series: [
         {
@@ -116,23 +121,26 @@ function renderChart() {
           type: "pie",
           radius: ["70%", "89%"],
           center: ["50%", "50%"],
-          padAngle: 2,
+          padAngle: hasData ? 2 : 0,
           avoidLabelOverlap: false,
+          silent: !hasData,
           label: { show: false },
           labelLine: { show: false },
           itemStyle: {
-            borderRadius: 5,
+            borderRadius: hasData ? 5 : 0,
             borderColor: "#ffffff",
-            borderWidth: 2,
+            borderWidth: hasData ? 2 : 0,
           },
           emphasis: {
-            scale: true,
+            scale: hasData,
             scaleSize: 4,
           },
-          data: categories.value.map((item) => ({
-            name: item.name,
-            value: item.value,
-          })),
+          data: hasData
+            ? categories.value.map((item) => ({
+                name: item.name,
+                value: item.value,
+              }))
+            : [{ name: "暂无支出", value: 1 }],
         },
       ],
     },
@@ -336,6 +344,18 @@ onUnmounted(() => {
   color: var(--ht-money-expense);
   min-width: 68px;
   text-align: right;
+}
+
+.donut-empty {
+  display: grid;
+  place-items: center;
+  min-height: 110px;
+  font-size: 12.5px;
+  color: var(--ht-ink-muted);
+
+  p {
+    margin: 0;
+  }
 }
 
 @media (max-width: 560px) {

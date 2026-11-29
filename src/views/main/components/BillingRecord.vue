@@ -27,8 +27,17 @@
       </div>
     </div>
 
-    <!-- 当前激活的日期或搜索筛选条件提示 -->
-    <div v-if="ledger.selectedDate || ledger.searchQuery" class="active-filters">
+    <!-- 当前激活的日期、月份或搜索筛选条件提示 -->
+    <div v-if="ledger.selectedDate || ledger.selectedYearMonth || ledger.searchQuery || ledger.activePeriodPrefix !== '2026-11'" class="active-filters">
+      <span v-if="!ledger.selectedDate && ledger.selectedYearMonth" class="filter-chip tnum">
+        月份：{{ ledger.selectedYearMonth }}
+        <button type="button" aria-label="恢复全年" @click="ledger.selectedYearMonth = null">
+          <Close theme="outline" size="11" :stroke-width="3.5" />
+        </button>
+      </span>
+      <span v-else-if="!ledger.selectedDate && ledger.activePeriodPrefix !== '2026-11'" class="filter-chip tnum">
+        周期：{{ ledger.activePeriodLabel }}
+      </span>
       <span v-if="ledger.selectedDate" class="filter-chip tnum">
         日期：{{ ledger.selectedDate }}
         <button type="button" aria-label="取消日期筛选" @click="ledger.selectedDate = null">
@@ -56,18 +65,30 @@
         <ul class="tx-list">
           <li v-for="tx in group.items" :key="tx.id" class="tx-row">
             <span class="tx-icon" :class="iconToneClass(tx.type)">
-              <svg class="tx-svg" aria-hidden="true">
-                <use :xlink:href="tx.icon" />
-              </svg>
+              <CategoryIcon :icon="tx.icon" :tone="iconToneName(tx.type)" :size="18" />
             </span>
 
             <div class="tx-info">
-              <div class="tx-name">{{ tx.name }}</div>
+              <div class="tx-name-row">
+                <span class="tx-name">{{ tx.name }}</span>
+                <span v-if="tx.subCategory" class="tx-sub-tag">{{ tx.category }} · {{ tx.subCategory }}</span>
+                <span v-for="tName in (tx.tags || []).slice(0, 2)" :key="tName" class="tx-tag-chip">
+                  #{{ tName }}
+                </span>
+              </div>
               <div class="tx-remark">{{ tx.remark }}</div>
             </div>
 
-            <div class="tx-amount tnum" :class="amountToneClass(tx.type)">
-              {{ amountPrefix(tx.type) }}{{ formatMoney(tx.amount) }}
+            <div class="tx-amount-col">
+              <div class="tx-amount tnum" :class="amountToneClass(tx.type)">
+                {{ amountPrefix(tx.type) }}{{ formatMoney(tx.amount) }}
+              </div>
+              <div
+                v-if="tx.originalCurrency && tx.originalAmount && tx.originalCurrency !== ledger.baseCurrency"
+                class="tx-origin-currency tnum"
+              >
+                原币 {{ tx.originalAmount.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) }} {{ tx.originalCurrency }}
+              </div>
             </div>
           </li>
         </ul>
@@ -86,6 +107,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Close } from "@icon-park/vue-next";
+import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { useLedgerStore, type LedgerTransaction, type RecordType } from "@/store/ledger";
 import { utils } from "@/utils/utils";
 
@@ -118,11 +140,16 @@ function formatCompact(val: number) {
 
 const filteredTransactions = computed(() => {
   const q = ledger.searchQuery.trim().toLowerCase();
+  const periodPrefix = ledger.activePeriodPrefix;
   return ledger.transactions.filter((tx) => {
-    if (ledger.selectedDate && tx.date !== ledger.selectedDate) return false;
+    if (ledger.selectedDate) {
+      if (tx.date !== ledger.selectedDate) return false;
+    } else if (periodPrefix && !tx.date.startsWith(periodPrefix)) {
+      return false;
+    }
     if (activeFilter.value !== "all" && String(tx.type) !== activeFilter.value) return false;
     if (q) {
-      const hay = `${tx.name} ${tx.category} ${tx.remark} ${tx.account} ${tx.amount}`.toLowerCase();
+      const hay = `${tx.name} ${tx.category} ${tx.subCategory || ""} ${tx.remark} ${tx.account} ${tx.amount}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -159,6 +186,13 @@ function iconToneClass(type: RecordType) {
   if (type === 1) return "tx-icon--income";
   if (type === 2) return "tx-icon--transfer";
   return "tx-icon--repay";
+}
+
+function iconToneName(type: RecordType): "expense" | "income" | "transfer" | "repay" {
+  if (type === 0) return "expense";
+  if (type === 1) return "income";
+  if (type === 2) return "transfer";
+  return "repay";
 }
 
 function amountToneClass(type: RecordType) {
@@ -365,6 +399,13 @@ function amountPrefix(type: RecordType) {
   min-width: 0;
 }
 
+.tx-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .tx-name {
   font-size: 13.5px;
   font-weight: 600;
@@ -374,6 +415,26 @@ function amountPrefix(type: RecordType) {
   text-overflow: ellipsis;
 }
 
+.tx-sub-tag {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink-secondary);
+}
+
+.tx-tag-chip {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(109, 89, 254, 0.08);
+  color: var(--ht-money-transfer);
+}
+
 .tx-remark {
   font-size: 11.5px;
   color: var(--ht-ink-muted);
@@ -381,6 +442,19 @@ function amountPrefix(type: RecordType) {
   overflow: hidden;
   text-overflow: ellipsis;
   margin-top: 1px;
+}
+
+.tx-amount-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
+.tx-origin-currency {
+  font-size: 10.5px;
+  color: var(--ht-ink-muted);
+  white-space: nowrap;
 }
 
 .tx-amount {

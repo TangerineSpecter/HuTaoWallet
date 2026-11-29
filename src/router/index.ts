@@ -40,6 +40,11 @@ const routes = [
                 path: '/setting',
                 name: 'setting',
                 component: isMockMode ? () => import('@/views/setting/index.vue') : ApiPending
+            },
+            {
+                path: '/about',
+                name: 'about',
+                component: () => import('@/views/about/index.vue')
             }
         ]
     }

@@ -4,6 +4,7 @@
       <div>
         <div class="head-title-row">
           <h2>收支趋势</h2>
+          <span class="period-chip tnum">{{ ledger.activePeriodLabel }}</span>
           <div class="legend-pills" role="group" aria-label="切换趋势系列">
             <button
               type="button"
@@ -43,29 +44,30 @@
             区间结余 <strong :style="{ color: `var(${balanceColorToken(totalBalanceCents)})` }">{{ formatBalance(totalBalanceCents) }}</strong>
           </span>
           <template v-else>
-            <span>日均支出 <strong class="exp-val">{{ formatMoney(avgExpense) }}</strong></span>
+            <span>{{ ledger.isAnnualOverview ? "月均支出" : "日均支出" }} <strong class="exp-val">{{ formatMoney(avgExpense) }}</strong></span>
             <span class="dot-sep" aria-hidden="true" />
-            <span>区间收入 <strong class="inc-val">{{ formatMoney(totalIncome) }}</strong></span>
+            <span>{{ ledger.isAnnualOverview ? "全年收入" : "区间收入" }} <strong class="inc-val">{{ formatMoney(totalIncome) }}</strong></span>
             <span class="dot-sep" aria-hidden="true" />
             <span>支出峰值 <strong class="exp-val">{{ formatMoney(peakExpense.expense) }}</strong>（{{ peakExpense.day }}）</span>
           </template>
         </div>
       </div>
 
-      <div class="seg-control" role="group" aria-label="时间跨度">
+      <span v-if="ledger.isAnnualOverview" class="annual-range-tag tnum">1–12 月全年</span>
+      <div v-else class="seg-control" role="group" aria-label="时间跨度">
         <button
           type="button"
           :class="{ 'is-active': range === '14d' }"
           @click="range = '14d'"
         >
-          近 14 天
+          {{ ledger.activePeriodPrefix === "2026-11" ? "近 14 天" : "后 14 天" }}
         </button>
         <button
           type="button"
           :class="{ 'is-active': range === 'month' }"
           @click="range = 'month'"
         >
-          本月全览
+          {{ ledger.activePeriodPrefix === "2026-11" ? "本月全览" : "全月概览" }}
         </button>
       </div>
     </div>
@@ -78,6 +80,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as echarts from "echarts";
 import { useLedgerStore } from "@/store/ledger";
+import { MONEY_COLORS } from "@/styles/moneyColors";
 import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
@@ -97,13 +100,20 @@ let chartInstance: echarts.ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
 
 const activeSeries = computed(() => {
-  const all = ledger.dailyCashflowSeries;
-  const days = range.value === "14d" ? all.slice(-14) : all;
-  return days.map((point) => ({
+  const all = ledger.activeCashflowSeries;
+  const list = ledger.isAnnualOverview || range.value === "month" ? all : all.slice(-14);
+  return list.map((point) => ({
     ...point,
     balanceCents: Math.round(point.income * 100) - Math.round(point.expense * 100),
   }));
 });
+
+watch(
+  () => ledger.activePeriodPrefix,
+  (prefix) => {
+    range.value = prefix === "2026-11" ? "14d" : "month";
+  }
+);
 
 const avgExpense = computed(() => {
   const list = activeSeries.value;
@@ -184,12 +194,12 @@ function renderChart() {
       symbol: "circle",
       symbolSize: 8,
       itemStyle: {
-        color: "#6CDFB7",
+        color: MONEY_COLORS.income,
         borderColor: "#ffffff",
         borderWidth: 2,
       },
       lineStyle: {
-        color: "#6CDFB7",
+        color: MONEY_COLORS.income,
         width: 2.5,
       },
       areaStyle: {
@@ -211,12 +221,12 @@ function renderChart() {
       symbol: "circle",
       symbolSize: 8,
       itemStyle: {
-        color: "#E8807B",
+        color: MONEY_COLORS.expense,
         borderColor: "#ffffff",
         borderWidth: 2,
       },
       lineStyle: {
-        color: "#E8807B",
+        color: MONEY_COLORS.expense,
         width: 2.5,
       },
       areaStyle: {
@@ -230,7 +240,7 @@ function renderChart() {
         symbolSize: 7,
         label: { show: false },
         itemStyle: {
-          color: "#E14C2E",
+          color: MONEY_COLORS.accent,
           borderColor: "#ffffff",
           borderWidth: 2,
         },
@@ -282,9 +292,9 @@ function renderChart() {
             rows.push(
               `<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:3px;">
                 <span style="display:inline-flex;align-items:center;gap:6px;color:#5e626b;font-size:12px;">
-                  <i style="width:7px;height:7px;border-radius:50%;background:#6CDFB7;display:inline-block;"></i>收入
+                  <i style="width:7px;height:7px;border-radius:50%;background:${MONEY_COLORS.income};display:inline-block;"></i>收入
                 </span>
-                <strong style="color:#6CDFB7;font-variant-numeric:tabular-nums;">+${formatMoney(point.income)}</strong>
+                <strong style="color:${MONEY_COLORS.income};font-variant-numeric:tabular-nums;">+${formatMoney(point.income)}</strong>
               </div>`
             );
           }
@@ -292,9 +302,9 @@ function renderChart() {
             rows.push(
               `<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:3px;">
                 <span style="display:inline-flex;align-items:center;gap:6px;color:#5e626b;font-size:12px;">
-                  <i style="width:7px;height:7px;border-radius:50%;background:#E8807B;display:inline-block;"></i>支出
+                  <i style="width:7px;height:7px;border-radius:50%;background:${MONEY_COLORS.expense};display:inline-block;"></i>支出
                 </span>
-                <strong style="color:#E8807B;font-variant-numeric:tabular-nums;">-${formatMoney(point.expense)}</strong>
+                <strong style="color:${MONEY_COLORS.expense};font-variant-numeric:tabular-nums;">-${formatMoney(point.expense)}</strong>
               </div>`
             );
           }
@@ -393,6 +403,21 @@ onUnmounted(() => {
     font-weight: 650;
     color: var(--ht-ink);
   }
+}
+
+.period-chip,
+.annual-range-tag {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
 }
 
 .legend-pills {

@@ -1,14 +1,17 @@
 <script setup lang="ts">
-withDefaults(defineProps<{
+defineProps<{
   title: string;
-  tone?: "purple" | "sky" | "cyan" | "orange";
-}>(), { tone: "purple" });
+  subtitle?: string;
+}>();
 </script>
 
 <template>
   <section class="wallet-panel">
-    <div class="wallet-panel__header">
-      <h2 :data-color="tone">{{ title }}</h2>
+    <div class="wallet-panel__head">
+      <div class="wallet-panel__title">
+        <h2>{{ title }}</h2>
+        <span v-if="subtitle" class="tnum">{{ subtitle }}</span>
+      </div>
       <slot name="actions" />
     </div>
     <slot />

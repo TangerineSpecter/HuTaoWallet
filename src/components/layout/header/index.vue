@@ -2,22 +2,36 @@
   <div class="topbar">
     <!-- 左侧：品牌徽记 + 主路由胶囊导航 -->
     <div class="topbar__left">
-      <router-link to="/main" class="brand" aria-label="HuTao Wallet 首页">
-        <span class="brand__seal">
-          <img src="/fire_logo.png" alt="HuTao Wallet" />
-        </span>
-        <span class="brand__title">HuTao</span>
-      </router-link>
+      <div class="brand-lockup">
+        <router-link to="/main" class="brand" aria-label="胡桃记账本 首页">
+          <span class="brand__seal">
+            <img src="/fire_logo.png" alt="胡桃记账本" />
+          </span>
+        </router-link>
+
+        <div class="brand__meta">
+          <router-link to="/main" class="brand__title">胡桃记账本</router-link>
+          <router-link
+            to="/about"
+            class="brand__version tnum"
+            :title="`当前版本 v${appVersion} · 点击查看关于`"
+          >
+            <span class="brand__version-dot" aria-hidden="true" />
+            <span>v{{ appVersion }}</span>
+          </router-link>
+        </div>
+      </div>
 
       <span class="brand-sep" aria-hidden="true" />
 
       <nav class="top-nav" aria-label="主导航">
         <router-link
-          v-for="item in menus"
+          v-for="(item, idx) in menus"
           :key="item.key"
           :to="{ name: item.key }"
           class="top-nav__item"
           :class="{ 'is-active': route.name === item.key }"
+          :title="`${item.name}（快捷键 ${idx + 1}）`"
         >
           <component
             :is="iconMap[item.key]"
@@ -128,7 +142,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, type Component } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   Search,
   Close,
@@ -142,11 +156,15 @@ import {
   CalendarThree,
   ChartPie,
   SettingTwo,
+  Info,
 } from "@icon-park/vue-next";
 import { menuList } from "@/components/layout/menu/menuData";
 import { quickTemplates, useLedgerStore, type QuickTemplate } from "@/store/ledger";
+import pkg from "../../../../package.json";
 
+const appVersion = pkg.version;
 const route = useRoute();
+const router = useRouter();
 const ledger = useLedgerStore();
 const { menus } = menuList();
 
@@ -157,6 +175,7 @@ const iconMap: Record<string, Component> = {
   period: CalendarThree,
   pieChart: ChartPie,
   setting: SettingTwo,
+  about: Info,
 };
 
 const searchFocused = ref(false);
@@ -185,12 +204,13 @@ function useTemplate(tpl: QuickTemplate) {
   templateMenuOpen.value = false;
   ledger.openRecordModal({
     category: tpl.category,
+    subCategory: tpl.subCategory,
     name: tpl.name,
     amount: tpl.amount,
     account: tpl.account,
     type: tpl.type,
     icon: tpl.icon,
-    remark: `${tpl.account} · 快速模板`,
+    remark: `${tpl.account} · ${tpl.subCategory}`,
   });
 }
 
@@ -204,8 +224,48 @@ function handleDocumentClick(event: MouseEvent) {
   }
 }
 
-onMounted(() => document.addEventListener("click", handleDocumentClick));
-onUnmounted(() => document.removeEventListener("click", handleDocumentClick));
+function handleShortcutKeydown(event: KeyboardEvent) {
+  if (
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.isComposing ||
+    ledger.recordModalOpen
+  ) {
+    return;
+  }
+  const activeEl = document.activeElement as HTMLElement | null;
+  if (
+    activeEl &&
+    (activeEl.tagName === "INPUT" ||
+      activeEl.tagName === "TEXTAREA" ||
+      activeEl.tagName === "SELECT" ||
+      activeEl.isContentEditable)
+  ) {
+    return;
+  }
+
+  if (!/^[1-9]$/.test(event.key)) return;
+  const idx = Number(event.key) - 1;
+  const targetMenu = menus[idx];
+  if (!targetMenu) return;
+
+  event.preventDefault();
+  bookMenuOpen.value = false;
+  templateMenuOpen.value = false;
+  if (route.name !== targetMenu.key) {
+    router.push({ name: targetMenu.key });
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("click", handleDocumentClick);
+  window.addEventListener("keydown", handleShortcutKeydown);
+});
+onUnmounted(() => {
+  document.removeEventListener("click", handleDocumentClick);
+  window.removeEventListener("keydown", handleShortcutKeydown);
+});
 </script>
 
 <style scoped lang="scss">
@@ -227,10 +287,16 @@ onUnmounted(() => document.removeEventListener("click", handleDocumentClick));
   min-width: 0;
 }
 
-.brand {
+.brand-lockup {
   display: inline-flex;
   align-items: center;
   gap: 9px;
+  flex: none;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
   flex: none;
 }
 
@@ -243,6 +309,11 @@ onUnmounted(() => document.removeEventListener("click", handleDocumentClick));
   box-shadow: var(--ht-shadow-xs);
   display: grid;
   place-items: center;
+  transition: border-color 0.15s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+  }
 
   img {
     width: 20px;
@@ -251,12 +322,49 @@ onUnmounted(() => document.removeEventListener("click", handleDocumentClick));
   }
 }
 
+.brand__meta {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+
 .brand__title {
   font-family: var(--ht-font-bold);
-  font-size: 16.5px;
+  font-size: 14.5px;
   font-weight: 700;
+  line-height: 1.05;
   letter-spacing: -0.02em;
   color: var(--ht-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.brand__version {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  color: var(--ht-ink-muted);
+  text-decoration: none;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: var(--ht-accent);
+  }
+}
+
+.brand__version-dot {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--ht-accent);
+  opacity: 0.85;
+  flex: none;
 }
 
 .brand-sep {
@@ -509,21 +617,21 @@ onUnmounted(() => document.removeEventListener("click", handleDocumentClick));
   color: var(--ht-money-expense);
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1240px) {
   .hide-lg {
     display: none;
   }
 
   .search-pill {
-    width: 180px;
+    width: 165px;
 
     &.is-focused {
-      width: 220px;
+      width: 205px;
     }
   }
 }
 
-@media (max-width: 1020px) {
+@media (max-width: 1060px) {
   .topbar {
     padding: 0 18px;
   }

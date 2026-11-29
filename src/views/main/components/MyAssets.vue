@@ -3,7 +3,9 @@
     <div class="assets-head">
       <div>
         <h2>我的资产</h2>
-        <span class="assets-sub tnum">{{ ledger.accounts.length }} 个账户 · 共 {{ formatMoney(ledger.totalAssets) }}</span>
+        <span class="assets-sub tnum">
+          {{ ledger.accounts.length }} 个账户 · 共 {{ ledger.formatCurrency(ledger.totalAssets, ledger.baseCurrency) }}
+        </span>
       </div>
       <router-link to="/credit-card" class="assets-link">
         <span>管理</span>
@@ -31,7 +33,7 @@
             </div>
           </div>
 
-          <div class="account-row__balance tnum">{{ formatMoney(item.balance) }}</div>
+          <div class="account-row__balance tnum">{{ ledger.formatCurrency(item.balance, item.currency) }}</div>
         </router-link>
       </li>
     </ul>
@@ -42,17 +44,18 @@
 import { computed } from "vue";
 import { Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
 
 const accountRows = computed(() => {
   const total = ledger.totalAssets || 1;
-  return ledger.accounts.map((acc) => ({
-    ...acc,
-    share: Math.round((acc.balance / total) * 100),
-  }));
+  return ledger.accounts.map((acc) => {
+    const baseBalance = ledger.convertAmount(acc.balance, acc.currency, ledger.baseCurrency);
+    return {
+      ...acc,
+      share: Math.round((baseBalance / total) * 100),
+    };
+  });
 });
 </script>
 

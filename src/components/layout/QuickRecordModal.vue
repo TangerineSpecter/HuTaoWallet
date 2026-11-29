@@ -1,19 +1,19 @@
 <template>
   <Teleport to="body">
-    <Transition name="drawer-fade">
+    <Transition name="modal-pop">
       <div
         v-if="ledger.recordModalOpen"
-        class="drawer-backdrop"
+        class="modal-backdrop"
         role="dialog"
         aria-modal="true"
         aria-labelledby="quick-record-title"
         @click.self="ledger.closeRecordModal()"
       >
-        <div class="drawer-panel">
-          <div class="drawer-header">
+        <div class="modal-card" :class="modalToneClass">
+          <div class="modal-header">
             <div>
               <h2 id="quick-record-title">记一笔</h2>
-              <p>保存后立即同步至当月资产与流水</p>
+              <p>保存后立即同步至当前账本与首页数据</p>
             </div>
             <button
               type="button"
@@ -21,11 +21,11 @@
               aria-label="关闭弹窗"
               @click="ledger.closeRecordModal()"
             >
-              <Close theme="outline" size="17" :stroke-width="3.2" />
+              <Close theme="outline" size="16" :stroke-width="3.2" />
             </button>
           </div>
 
-          <form class="drawer-form" @submit.prevent="submitRecord">
+          <form class="modal-form" @submit.prevent="submitRecord">
             <!-- 收支类型切换 -->
             <div class="type-tabs" role="tablist" aria-label="交易类型">
               <button
@@ -43,72 +43,620 @@
             </div>
 
             <!-- 金额输入区（数字颜色严格保持：支出#E8807B / 收入#6CDFB7 / 转账#6D59FE / 还款#4CA4FF） -->
-            <label class="amount-box" :class="amountBoxClass">
-              <span class="amount-box__label">交易金额 (CNY)</span>
-              <div class="amount-box__input-row">
-                <span class="amount-box__currency tnum">¥</span>
+            <div class="amount-box" :class="amountBoxClass">
+              <div class="amount-box__head">
+                <span class="amount-box__label">{{ amountBoxLabel }}</span>
+                <div class="amount-box__tools">
+                  <button
+                    v-if="form.type === 3 && selectedDebtMeta && selectedDebtMeta.balance > 0"
+                    type="button"
+                    class="payoff-chip tnum"
+                    @click.prevent="fillDebtPayoff"
+                  >
+                    还清欠款 {{ ledger.formatCurrency(selectedDebtMeta.balance, selectedDebtMeta.currency) }}
+                  </button>
+
+                  <!-- 定制清瓷币种切换下拉 -->
+                  <div class="currency-pill-wrap" ref="currencyWrapRef">
+                    <button
+                      type="button"
+                      class="currency-pill tnum"
+                      :class="{ 'is-open': currencyMenuOpen }"
+                      :aria-expanded="currencyMenuOpen"
+                      aria-haspopup="listbox"
+                      aria-label="切换交易货币类型"
+                      @click="toggleCurrencyMenu"
+                    >
+                      <span class="currency-pill__code">{{ form.currency }}</span>
+                      <span v-if="form.currency === ledger.baseCurrency" class="currency-pill__tag">主货币</span>
+                      <Down
+                        theme="outline"
+                        size="11"
+                        :stroke-width="3.2"
+                        class="currency-pill__chevron"
+                        :class="{ 'is-rotated': currencyMenuOpen }"
+                      />
+                    </button>
+
+                    <Transition name="picker-pop">
+                      <div
+                        v-if="currencyMenuOpen"
+                        class="currency-popover"
+                        role="listbox"
+                        aria-label="选择交易货币"
+                      >
+                        <button
+                          v-for="item in ledger.exchangeRates"
+                          :key="item.code"
+                          type="button"
+                          role="option"
+                          class="currency-option"
+                          :class="{ 'is-selected': form.currency === item.code }"
+                          :aria-selected="form.currency === item.code"
+                          @click="pickCurrency(item.code)"
+                        >
+                          <span class="currency-option__left">
+                            <span class="currency-option__symbol tnum">{{ item.symbol }}</span>
+                            <span class="currency-option__info">
+                              <span class="currency-option__title">
+                                {{ item.code }} · {{ item.name }}
+                                <span v-if="item.code === ledger.baseCurrency" class="currency-option__base">主</span>
+                              </span>
+                              <span class="currency-option__sub tnum">
+                                <template v-if="item.code === ledger.baseCurrency">当前默认主货币</template>
+                                <template v-else>
+                                  1 {{ item.code }} = {{ ledger.convertAmount(1, item.code, ledger.baseCurrency) }} {{ ledger.baseCurrency }}
+                                </template>
+                              </span>
+                            </span>
+                          </span>
+                          <Check
+                            v-if="form.currency === item.code"
+                            theme="outline"
+                            size="13"
+                            :stroke-width="3.5"
+                            class="account-option__check"
+                          />
+                        </button>
+                      </div>
+                    </Transition>
+                  </div>
+                </div>
+              </div>
+
+              <label class="amount-box__input-row">
+                <span class="amount-box__currency tnum">{{ selectedCurrencyMeta.symbol }}</span>
                 <input
                   v-model="form.amountText"
                   type="number"
+                  inputmode="decimal"
                   step="0.01"
                   min="0.01"
                   required
                   placeholder="0.00"
                   class="amount-box__input tnum"
                 />
-              </div>
-            </label>
+              </label>
 
-            <!-- 分类选择 -->
-            <div class="field-group">
-              <span class="field-label">分类</span>
-              <div class="category-grid">
-                <button
-                  v-for="cat in filteredCategories"
-                  :key="cat.name"
-                  type="button"
-                  class="cat-chip"
-                  :class="{ 'is-active': form.category === cat.name }"
-                  @click="selectCategory(cat)"
-                >
-                  <svg class="cat-chip__svg" aria-hidden="true">
-                    <use :xlink:href="cat.icon" />
-                  </svg>
-                  <span>{{ cat.name }}</span>
-                </button>
+              <div class="amount-box__meta tnum">
+                <template v-if="form.currency === ledger.baseCurrency">
+                  以当前主货币（{{ ledger.baseCurrency }}）直接入账
+                </template>
+                <template v-else>
+                  折合主货币 {{ baseCurrencyMeta.symbol }}{{ convertedPreviewText }} {{ ledger.baseCurrency }}（1 {{ form.currency }} = {{ currencyRateToBase }} {{ ledger.baseCurrency }}）
+                </template>
               </div>
             </div>
 
-            <!-- 名称与账户 -->
-            <div class="field-row">
+            <!-- 动态业务区（锁定最小高度，切换 Tab 时卡片高度保持稳定） -->
+            <div class="tab-stage">
+              <!-- 转账专属：转出账户 ⇄ 转入账户 -->
+              <div v-if="form.type === 2" class="transfer-flow">
+              <div class="field-group account-picker-wrap" ref="fromWrapRef">
+                <span class="field-label">转出账户</span>
+                <button
+                  type="button"
+                  class="account-trigger"
+                  :class="{ 'is-open': activeAccountMenu === 'from' }"
+                  :aria-expanded="activeAccountMenu === 'from'"
+                  aria-haspopup="listbox"
+                  @click="toggleAccountMenu('from')"
+                >
+                  <span class="account-trigger__main">
+                    <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
+                      <use :xlink:href="fromAccountMeta.path" />
+                    </svg>
+                    <span class="account-trigger__name">{{ form.account }}</span>
+                  </span>
+                  <Down
+                    theme="outline"
+                    size="13"
+                    :stroke-width="3.2"
+                    class="select-chevron"
+                    :class="{ 'is-rotated': activeAccountMenu === 'from' }"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <Transition name="picker-pop">
+                  <div v-if="activeAccountMenu === 'from'" class="account-popover" role="listbox" aria-label="选择转出账户">
+                    <div
+                      v-for="group in groupedAssetAccounts"
+                      :key="group.category"
+                      class="account-popover__group"
+                    >
+                      <div class="account-popover__group-title">{{ group.category }}</div>
+                      <button
+                        v-for="acc in group.items"
+                        :key="acc.id"
+                        type="button"
+                        role="option"
+                        class="account-option"
+                        :class="{ 'is-selected': form.account === acc.name }"
+                        :aria-selected="form.account === acc.name"
+                        @click="pickTransferAccount('from', acc.name)"
+                      >
+                        <span class="account-option__left">
+                          <span class="account-option__icon">
+                            <svg class="account-mini-svg" aria-hidden="true">
+                              <use :xlink:href="acc.path" />
+                            </svg>
+                          </span>
+                          <span class="account-option__info">
+                            <span class="account-option__name">{{ acc.name }}</span>
+                            <span class="account-option__remark tnum">{{ acc.remark }} · {{ acc.currency }}</span>
+                          </span>
+                        </span>
+                        <Check
+                          v-if="form.account === acc.name"
+                          theme="outline"
+                          size="14"
+                          :stroke-width="3.5"
+                          class="account-option__check"
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </Transition>
+              </div>
+
+              <button
+                type="button"
+                class="swap-btn"
+                title="交换转出与转入账户"
+                aria-label="交换转出与转入账户"
+                @click="swapTransferAccounts"
+              >
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 7.5h11.5m0 0L12.5 4.5M15.5 7.5l-3 3M16 12.5H4.5m0 0l3-3M4.5 12.5l3 3"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+
+              <div class="field-group account-picker-wrap" ref="toWrapRef">
+                <span class="field-label">转入账户</span>
+                <button
+                  type="button"
+                  class="account-trigger"
+                  :class="{ 'is-open': activeAccountMenu === 'to' }"
+                  :aria-expanded="activeAccountMenu === 'to'"
+                  aria-haspopup="listbox"
+                  @click="toggleAccountMenu('to')"
+                >
+                  <span class="account-trigger__main">
+                    <svg v-if="toAccountMeta" class="account-mini-svg" aria-hidden="true">
+                      <use :xlink:href="toAccountMeta.path" />
+                    </svg>
+                    <span class="account-trigger__name">{{ form.toAccount }}</span>
+                  </span>
+                  <Down
+                    theme="outline"
+                    size="13"
+                    :stroke-width="3.2"
+                    class="select-chevron"
+                    :class="{ 'is-rotated': activeAccountMenu === 'to' }"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <Transition name="picker-pop">
+                  <div v-if="activeAccountMenu === 'to'" class="account-popover account-popover--right" role="listbox" aria-label="选择转入账户">
+                    <div
+                      v-for="group in groupedAssetAccounts"
+                      :key="group.category"
+                      class="account-popover__group"
+                    >
+                      <div class="account-popover__group-title">{{ group.category }}</div>
+                      <button
+                        v-for="acc in group.items"
+                        :key="acc.id"
+                        type="button"
+                        role="option"
+                        class="account-option"
+                        :class="{ 'is-selected': form.toAccount === acc.name }"
+                        :aria-selected="form.toAccount === acc.name"
+                        @click="pickTransferAccount('to', acc.name)"
+                      >
+                        <span class="account-option__left">
+                          <span class="account-option__icon">
+                            <svg class="account-mini-svg" aria-hidden="true">
+                              <use :xlink:href="acc.path" />
+                            </svg>
+                          </span>
+                          <span class="account-option__info">
+                            <span class="account-option__name">{{ acc.name }}</span>
+                            <span class="account-option__remark tnum">{{ acc.remark }} · {{ acc.currency }}</span>
+                          </span>
+                        </span>
+                        <Check
+                          v-if="form.toAccount === acc.name"
+                          theme="outline"
+                          size="14"
+                          :stroke-width="3.5"
+                          class="account-option__check"
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </Transition>
+              </div>
+            </div>
+
+            <!-- 还款专属：付款账户 → 待还欠款账户 -->
+            <div v-else-if="form.type === 3" class="transfer-flow">
+              <div class="field-group account-picker-wrap" ref="payFromWrapRef">
+                <span class="field-label">付款账户</span>
+                <button
+                  type="button"
+                  class="account-trigger"
+                  :class="{ 'is-open': activeAccountMenu === 'payFrom' }"
+                  :aria-expanded="activeAccountMenu === 'payFrom'"
+                  aria-haspopup="listbox"
+                  @click="toggleAccountMenu('payFrom')"
+                >
+                  <span class="account-trigger__main">
+                    <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
+                      <use :xlink:href="fromAccountMeta.path" />
+                    </svg>
+                    <span class="account-trigger__name">{{ form.account }}</span>
+                  </span>
+                  <Down
+                    theme="outline"
+                    size="13"
+                    :stroke-width="3.2"
+                    class="select-chevron"
+                    :class="{ 'is-rotated': activeAccountMenu === 'payFrom' }"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <Transition name="picker-pop">
+                  <div v-if="activeAccountMenu === 'payFrom'" class="account-popover" role="listbox" aria-label="选择付款账户">
+                    <div
+                      v-for="group in groupedAssetAccounts"
+                      :key="group.category"
+                      class="account-popover__group"
+                    >
+                      <div class="account-popover__group-title">{{ group.category }}</div>
+                      <button
+                        v-for="acc in group.items"
+                        :key="acc.id"
+                        type="button"
+                        role="option"
+                        class="account-option"
+                        :class="{ 'is-selected': form.account === acc.name }"
+                        :aria-selected="form.account === acc.name"
+                        @click="pickPayFromAccount(acc.name)"
+                      >
+                        <span class="account-option__left">
+                          <span class="account-option__icon">
+                            <svg class="account-mini-svg" aria-hidden="true">
+                              <use :xlink:href="acc.path" />
+                            </svg>
+                          </span>
+                          <span class="account-option__info">
+                            <span class="account-option__name">{{ acc.name }}</span>
+                            <span class="account-option__remark tnum">{{ acc.remark }} · {{ acc.currency }}</span>
+                          </span>
+                        </span>
+                        <Check
+                          v-if="form.account === acc.name"
+                          theme="outline"
+                          size="14"
+                          :stroke-width="3.5"
+                          class="account-option__check"
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </Transition>
+              </div>
+
+              <span class="flow-arrow" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path
+                    d="M4.5 10h11m0 0-3.5-3.5M15.5 10 12 13.5"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+
+              <div class="field-group account-picker-wrap" ref="debtWrapRef">
+                <span class="field-label">偿还欠款</span>
+                <button
+                  type="button"
+                  class="account-trigger"
+                  :class="{ 'is-open': activeAccountMenu === 'debt' }"
+                  :aria-expanded="activeAccountMenu === 'debt'"
+                  aria-haspopup="listbox"
+                  @click="toggleAccountMenu('debt')"
+                >
+                  <span class="account-trigger__main">
+                    <svg v-if="selectedDebtMeta" class="account-mini-svg" aria-hidden="true">
+                      <use :xlink:href="selectedDebtMeta.path" />
+                    </svg>
+                    <span class="account-trigger__name">{{ form.debtAccount }}</span>
+                  </span>
+                  <Down
+                    theme="outline"
+                    size="13"
+                    :stroke-width="3.2"
+                    class="select-chevron"
+                    :class="{ 'is-rotated': activeAccountMenu === 'debt' }"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <Transition name="picker-pop">
+                  <div v-if="activeAccountMenu === 'debt'" class="account-popover account-popover--right" role="listbox" aria-label="选择偿还欠款账户">
+                    <button
+                      v-for="debt in ledger.debtAccounts"
+                      :key="debt.id"
+                      type="button"
+                      role="option"
+                      class="account-option"
+                      :class="{ 'is-selected': form.debtAccount === debt.name }"
+                      :aria-selected="form.debtAccount === debt.name"
+                      @click="pickDebtAccount(debt.name)"
+                    >
+                      <span class="account-option__left">
+                        <span class="account-option__icon">
+                          <svg class="account-mini-svg" aria-hidden="true">
+                            <use :xlink:href="debt.path" />
+                          </svg>
+                        </span>
+                        <span class="account-option__info">
+                          <span class="account-option__name">{{ debt.name }}</span>
+                          <span class="account-option__remark tnum">
+                            {{
+                              debt.balance > 0
+                                ? `待还 ${ledger.formatCurrency(debt.balance, debt.currency)}`
+                                : `${debt.remark} · ${debt.currency}`
+                            }}
+                          </span>
+                        </span>
+                      </span>
+                      <Check
+                        v-if="form.debtAccount === debt.name"
+                        theme="outline"
+                        size="14"
+                        :stroke-width="3.5"
+                        class="account-option__check"
+                      />
+                    </button>
+                  </div>
+                </Transition>
+              </div>
+            </div>
+
+            <!-- 支出 / 收入：一级分类与二级分类选择 -->
+            <div v-else class="category-stage">
+              <div class="field-group">
+                <span class="field-label">一级分类</span>
+                <div class="category-grid">
+                  <button
+                    v-for="cat in filteredCategories"
+                    :key="cat.name"
+                    type="button"
+                    class="cat-chip"
+                    :class="{ 'is-active': form.category === cat.name }"
+                    @click="selectCategory(cat)"
+                  >
+                    <CategoryIcon
+                      :icon="cat.icon"
+                      :tone="form.type === 0 ? 'expense' : 'income'"
+                      :size="20"
+                    />
+                    <span>{{ cat.name }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="activeSubCategories.length" class="field-group">
+                <span class="field-label">二级分类</span>
+                <div class="subcat-row">
+                  <button
+                    v-for="sub in activeSubCategories"
+                    :key="sub.name"
+                    type="button"
+                    class="subcat-pill"
+                    :class="{ 'is-active': form.subCategory === sub.name }"
+                    @click="selectSubCategory(sub)"
+                  >
+                    <CategoryIcon
+                      :icon="sub.icon"
+                      :tone="form.type === 0 ? 'expense' : 'income'"
+                      :size="14"
+                    />
+                    <span>{{ sub.name }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 名称与账户（转账/还款模式名称独占一行，账户已由上方流向选择） -->
+            <div class="field-row" :class="{ 'field-row--single': isFlowMode }">
               <label class="field-group">
                 <span class="field-label">账单名称</span>
                 <input
                   v-model.trim="form.name"
                   type="text"
                   maxlength="24"
-                  required
-                  placeholder="例如：午餐、地铁、薪资"
+                  :required="!isFlowMode"
+                  :placeholder="namePlaceholder"
                   class="text-input"
                 />
               </label>
 
-              <label class="field-group">
+              <div v-if="!isFlowMode" class="field-group account-picker-wrap" ref="singleWrapRef">
                 <span class="field-label">账户</span>
-                <select v-model="form.account" class="text-input">
-                  <option v-for="acc in ledger.accounts" :key="acc.id" :value="acc.name">
-                    {{ acc.name }}
-                  </option>
-                </select>
-              </label>
+                <button
+                  type="button"
+                  class="account-trigger"
+                  :class="{ 'is-open': activeAccountMenu === 'single' }"
+                  :aria-expanded="activeAccountMenu === 'single'"
+                  aria-haspopup="listbox"
+                  @click="toggleAccountMenu('single')"
+                >
+                  <span class="account-trigger__main">
+                    <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
+                      <use :xlink:href="fromAccountMeta.path" />
+                    </svg>
+                    <span class="account-trigger__name">{{ form.account }}</span>
+                  </span>
+                  <Down
+                    theme="outline"
+                    size="13"
+                    :stroke-width="3.2"
+                    class="select-chevron"
+                    :class="{ 'is-rotated': activeAccountMenu === 'single' }"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <Transition name="picker-pop">
+                  <div
+                    v-if="activeAccountMenu === 'single'"
+                    class="account-popover account-popover--up account-popover--right"
+                    role="listbox"
+                    aria-label="选择账户"
+                  >
+                    <div
+                      v-for="group in groupedAssetAccounts"
+                      :key="group.category"
+                      class="account-popover__group"
+                    >
+                      <div class="account-popover__group-title">{{ group.category }}</div>
+                      <button
+                        v-for="acc in group.items"
+                        :key="acc.id"
+                        type="button"
+                        role="option"
+                        class="account-option"
+                        :class="{ 'is-selected': form.account === acc.name }"
+                        :aria-selected="form.account === acc.name"
+                        @click="pickSingleAccount(acc.name)"
+                      >
+                        <span class="account-option__left">
+                          <span class="account-option__icon">
+                            <svg class="account-mini-svg" aria-hidden="true">
+                              <use :xlink:href="acc.path" />
+                            </svg>
+                          </span>
+                          <span class="account-option__info">
+                            <span class="account-option__name">{{ acc.name }}</span>
+                            <span class="account-option__remark tnum">{{ acc.remark }} · {{ acc.currency }}</span>
+                          </span>
+                        </span>
+                        <Check
+                          v-if="form.account === acc.name"
+                          theme="outline"
+                          size="14"
+                          :stroke-width="3.5"
+                          class="account-option__check"
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </Transition>
+              </div>
+            </div>
             </div>
 
             <!-- 日期与备注 -->
             <div class="field-row">
-              <label class="field-group">
+              <div class="field-group date-picker-wrap" ref="dateWrapRef">
                 <span class="field-label">日期</span>
-                <input v-model="form.date" type="date" required class="text-input tnum" />
-              </label>
+                <button
+                  type="button"
+                  class="date-trigger tnum"
+                  :class="{ 'is-open': datePickerOpen }"
+                  :aria-expanded="datePickerOpen"
+                  @click="toggleDatePicker"
+                >
+                  <span class="date-trigger__text">
+                    {{ formattedDisplayDate }}
+                    <span v-if="form.date === TODAY_STR" class="date-tag">今天</span>
+                  </span>
+                  <CalendarThree theme="outline" size="15" :stroke-width="3" class="date-trigger__icon" />
+                </button>
+
+                <!-- 定制瓷白弹出日历 -->
+                <Transition name="picker-pop">
+                  <div v-if="datePickerOpen" class="date-popover" role="dialog" aria-label="选择交易日期">
+                    <div class="dp-head">
+                      <button type="button" class="dp-nav" aria-label="上个月" @click="shiftPickerMonth(-1)">
+                        <Left theme="outline" size="13" :stroke-width="3.2" />
+                      </button>
+                      <span class="dp-title tnum">{{ pickerYear }} 年 {{ pickerMonth }} 月</span>
+                      <button type="button" class="dp-nav" aria-label="下个月" @click="shiftPickerMonth(1)">
+                        <Right theme="outline" size="13" :stroke-width="3.2" />
+                      </button>
+                    </div>
+
+                    <div class="dp-weekdays" aria-hidden="true">
+                      <span v-for="w in weekdays" :key="w">{{ w }}</span>
+                    </div>
+
+                    <div class="dp-grid">
+                      <button
+                        v-for="cell in pickerCells"
+                        :key="cell.dateStr"
+                        type="button"
+                        class="dp-cell tnum"
+                        :class="{
+                          'is-outside': !cell.inMonth,
+                          'is-today': cell.isToday,
+                          'is-selected': form.date === cell.dateStr,
+                        }"
+                        @click="pickDate(cell.dateStr)"
+                      >
+                        {{ cell.day }}
+                      </button>
+                    </div>
+
+                    <div class="dp-footer">
+                      <button type="button" class="dp-quick" @click="pickRelativeDay(-2)">前天</button>
+                      <button type="button" class="dp-quick" @click="pickRelativeDay(-1)">昨天</button>
+                      <button
+                        type="button"
+                        class="dp-quick dp-quick--today"
+                        @click="pickRelativeDay(0)"
+                      >
+                        今天
+                      </button>
+                    </div>
+                  </div>
+                </Transition>
+              </div>
 
               <label class="field-group">
                 <span class="field-label">备注</span>
@@ -116,13 +664,39 @@
                   v-model.trim="form.remark"
                   type="text"
                   maxlength="40"
-                  placeholder="补充地点或对象"
+                  :placeholder="remarkPlaceholder"
                   class="text-input"
                 />
               </label>
             </div>
 
-            <div class="drawer-footer">
+            <!-- 通用标签（跨账本通用，支持多选） -->
+            <div v-if="ledger.tags.length" class="tag-picker-block">
+              <div class="tag-picker-head">
+                <span class="field-label">标签（可多选 · 全账本通用）</span>
+                <span v-if="form.tags.length" class="tag-picker-count tnum">
+                  已选 {{ form.tags.length }} 个
+                  <button type="button" class="tag-clear-btn" @click="form.tags = []">清空</button>
+                </span>
+              </div>
+              <div class="tag-picker-list" role="group" aria-label="选择通用标签">
+                <button
+                  v-for="tag in ledger.tags"
+                  :key="tag.id"
+                  type="button"
+                  class="tag-pill"
+                  :class="{ 'is-active': form.tags.includes(tag.name) }"
+                  :style="{ '--tag-color': tag.color }"
+                  :aria-pressed="form.tags.includes(tag.name)"
+                  @click="toggleTag(tag.name)"
+                >
+                  <span class="tag-pill__dot" />
+                  <span>{{ tag.name }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="modal-footer">
               <button type="button" class="btn-secondary" @click="ledger.closeRecordModal()">
                 取消
               </button>
@@ -136,15 +710,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, watch } from "vue";
-import { Close } from "@icon-park/vue-next";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
+import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import {
   categoryMetaList,
   useLedgerStore,
+  type CurrencyCode,
   type RecordType,
+  type SubCategoryMeta,
 } from "@/store/ledger";
 
 const ledger = useLedgerStore();
+const TODAY_STR = "2026-11-29";
+const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
 
 const typeOptions: { label: string; value: RecordType; tone: string }[] = [
   { label: "支出", value: 0, tone: "expense" },
@@ -155,18 +734,69 @@ const typeOptions: { label: string; value: RecordType; tone: string }[] = [
 
 const form = reactive({
   type: 0 as RecordType,
+  currency: ledger.baseCurrency as CurrencyCode,
   amountText: "",
   category: "餐饮",
+  subCategory: "日常简餐",
+  tags: [] as string[],
   icon: "#icon-canyin",
   name: "",
   account: "微信钱包",
-  date: "2026-11-29",
+  toAccount: "招商银行",
+  debtAccount: "招商银行信用卡",
+  date: TODAY_STR,
   remark: "",
 });
 
-const filteredCategories = computed(() =>
-  categoryMetaList.filter((item) => item.type === form.type)
+type AccountMenuKey = "single" | "from" | "to" | "payFrom" | "debt" | null;
+const activeAccountMenu = ref<AccountMenuKey>(null);
+const currencyMenuOpen = ref(false);
+const currencyWrapRef = ref<HTMLElement | null>(null);
+const singleWrapRef = ref<HTMLElement | null>(null);
+const fromWrapRef = ref<HTMLElement | null>(null);
+const toWrapRef = ref<HTMLElement | null>(null);
+const payFromWrapRef = ref<HTMLElement | null>(null);
+const debtWrapRef = ref<HTMLElement | null>(null);
+
+const datePickerOpen = ref(false);
+const dateWrapRef = ref<HTMLElement | null>(null);
+const pickerYear = ref(2026);
+const pickerMonth = ref(11);
+
+const isFlowMode = computed(() => form.type === 2 || form.type === 3);
+
+const fromAccountMeta = computed(() =>
+  ledger.accounts.find((acc) => acc.name === form.account)
 );
+
+const toAccountMeta = computed(() =>
+  ledger.accounts.find((acc) => acc.name === form.toAccount)
+);
+
+const selectedDebtMeta = computed(() =>
+  ledger.debtAccounts.find((d) => d.name === form.debtAccount)
+);
+
+const accountCategoryOrder = ["资金账户", "充值账户", "理财账户"] as const;
+const groupedAssetAccounts = computed(() =>
+  accountCategoryOrder
+    .map((category) => ({
+      category,
+      items: ledger.accounts.filter((acc) => acc.category === category),
+    }))
+    .filter((group) => group.items.length > 0)
+);
+
+const filteredCategories = computed(() =>
+  ledger.currentCategories.filter((item) => item.type === form.type)
+);
+
+const activeSubCategories = computed(() => {
+  const found = ledger.currentCategories.find(
+    (item) => item.type === form.type && item.name === form.category
+  );
+  return found?.subCategories || [];
+});
 
 const amountBoxClass = computed(() => {
   if (form.type === 0) return "amount-box--expense";
@@ -175,108 +805,479 @@ const amountBoxClass = computed(() => {
   return "amount-box--repay";
 });
 
+const modalToneClass = computed(() => {
+  if (form.type === 0) return "modal-card--expense";
+  if (form.type === 1) return "modal-card--income";
+  if (form.type === 2) return "modal-card--transfer";
+  return "modal-card--repay";
+});
+
+const selectedCurrencyMeta = computed(
+  () =>
+    ledger.exchangeRates.find((r) => r.code === form.currency) ||
+    ledger.exchangeRates[0]
+);
+
+const baseCurrencyMeta = computed(
+  () =>
+    ledger.exchangeRates.find((r) => r.code === ledger.baseCurrency) ||
+    ledger.exchangeRates[0]
+);
+
+const currencyRateToBase = computed(() =>
+  ledger.convertAmount(1, form.currency, ledger.baseCurrency)
+);
+
+const convertedPreviewText = computed(() => {
+  const numericAmount = Number.parseFloat(form.amountText);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) return "0.00";
+  const converted = ledger.convertAmount(numericAmount, form.currency, ledger.baseCurrency);
+  return converted.toLocaleString("zh-CN", {
+    minimumFractionDigits: ledger.baseCurrency === "JPY" ? 0 : 2,
+    maximumFractionDigits: ledger.baseCurrency === "JPY" ? 0 : 2,
+  });
+});
+
+const amountBoxLabel = computed(() => {
+  if (form.type === 2) return `转账金额 (${form.currency})`;
+  if (form.type === 3) return `还款金额 (${form.currency})`;
+  return `交易金额 (${form.currency})`;
+});
+
+const namePlaceholder = computed(() => {
+  if (form.type === 2) return "例如：资金调拨、余额提现（选填）";
+  if (form.type === 3) return "例如：信用卡还款、按揭月供（选填）";
+  return "例如：午餐、地铁、薪资";
+});
+
+const remarkPlaceholder = computed(() => {
+  if (form.type === 2) return "补充转账说明（选填）";
+  if (form.type === 3) return "补充还款说明（选填）";
+  return "补充地点或对象";
+});
+
+const formattedDisplayDate = computed(() => {
+  const [y, m, d] = form.date.split("-").map(Number);
+  if (!y || !m || !d) return form.date;
+  return `${y}/${String(m).padStart(2, "0")}/${String(d).padStart(2, "0")}`;
+});
+
+function formatDateStr(y: number, m: number, d: number) {
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+const pickerCells = computed(() => {
+  const year = pickerYear.value;
+  const month = pickerMonth.value;
+  const firstDay = new Date(year, month - 1, 1);
+  const startOffset = (firstDay.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const cellCount = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+
+  return Array.from({ length: cellCount }, (_, index) => {
+    const dt = new Date(year, month - 1, 1 - startOffset + index);
+    const cellMonth = dt.getMonth() + 1;
+    const day = dt.getDate();
+    const dateStr = formatDateStr(dt.getFullYear(), cellMonth, day);
+    return {
+      dateStr,
+      day,
+      inMonth: cellMonth === month,
+      isToday: dateStr === TODAY_STR,
+    };
+  });
+});
+
+function toggleAccountMenu(menu: Exclude<AccountMenuKey, null>) {
+  datePickerOpen.value = false;
+  currencyMenuOpen.value = false;
+  activeAccountMenu.value = activeAccountMenu.value === menu ? null : menu;
+}
+
+function toggleCurrencyMenu() {
+  datePickerOpen.value = false;
+  activeAccountMenu.value = null;
+  currencyMenuOpen.value = !currencyMenuOpen.value;
+}
+
+function pickCurrency(code: CurrencyCode) {
+  form.currency = code;
+  currencyMenuOpen.value = false;
+}
+
+function fillDebtPayoff() {
+  if (!selectedDebtMeta.value) return;
+  form.currency = selectedDebtMeta.value.currency;
+  form.amountText = String(selectedDebtMeta.value.balance);
+  currencyMenuOpen.value = false;
+}
+
+function pickSingleAccount(name: string) {
+  form.account = name;
+  form.currency = ledger.getAccountCurrency(name);
+  activeAccountMenu.value = null;
+}
+
+function pickPayFromAccount(name: string) {
+  form.account = name;
+  form.currency = ledger.getAccountCurrency(name);
+  activeAccountMenu.value = null;
+}
+
+function pickDebtAccount(name: string) {
+  form.debtAccount = name;
+  activeAccountMenu.value = null;
+}
+
+function pickTransferAccount(side: "from" | "to", name: string) {
+  if (side === "from") {
+    if (name === form.toAccount) {
+      form.toAccount = form.account;
+    }
+    form.account = name;
+    form.currency = ledger.getAccountCurrency(name);
+  } else {
+    if (name === form.account) {
+      form.account = form.toAccount;
+      form.currency = ledger.getAccountCurrency(form.account);
+    }
+    form.toAccount = name;
+  }
+  activeAccountMenu.value = null;
+}
+
+function swapTransferAccounts() {
+  const prevFrom = form.account;
+  form.account = form.toAccount;
+  form.toAccount = prevFrom;
+  form.currency = ledger.getAccountCurrency(form.account);
+}
+
+function toggleDatePicker() {
+  activeAccountMenu.value = null;
+  currencyMenuOpen.value = false;
+  if (!datePickerOpen.value) {
+    const [y, m] = form.date.split("-").map(Number);
+    if (y && m) {
+      pickerYear.value = y;
+      pickerMonth.value = m;
+    }
+  }
+  datePickerOpen.value = !datePickerOpen.value;
+}
+
+function shiftPickerMonth(delta: number) {
+  const next = new Date(pickerYear.value, pickerMonth.value - 1 + delta, 1);
+  pickerYear.value = next.getFullYear();
+  pickerMonth.value = next.getMonth() + 1;
+}
+
+function pickDate(dateStr: string) {
+  form.date = dateStr;
+  const [y, m] = dateStr.split("-").map(Number);
+  pickerYear.value = y;
+  pickerMonth.value = m;
+  datePickerOpen.value = false;
+}
+
+function pickRelativeDay(offsetDays: number) {
+  const [y, m, d] = TODAY_STR.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + offsetDays);
+  pickDate(formatDateStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate()));
+}
+
+const autoGeneratedNames = computed(
+  () =>
+    new Set([
+      ...ledger.currentCategories.map((c) => c.name),
+      ...ledger.currentCategories.flatMap((c) => c.subCategories.map((s) => s.name)),
+      "账户转账",
+      "账单还款",
+    ])
+);
+
 function selectType(type: RecordType) {
   form.type = type;
-  const first = categoryMetaList.find((c) => c.type === type);
+  activeAccountMenu.value = null;
+  if (autoGeneratedNames.value.has(form.name)) {
+    form.name = "";
+  }
+  const first = ledger.currentCategories.find((c) => c.type === type);
   if (first) {
     form.category = first.name;
-    form.icon = first.icon;
+    form.subCategory = first.subCategories[0]?.name || "";
+    form.icon = first.subCategories[0]?.icon || first.icon;
+  }
+  if (type === 2 && form.account === form.toAccount) {
+    const fallback = ledger.accounts.find((a) => a.name !== form.account);
+    if (fallback) form.toAccount = fallback.name;
   }
 }
 
-function selectCategory(cat: { name: string; icon: string }) {
+function selectCategory(cat: { name: string; icon: string; subCategories: SubCategoryMeta[] }) {
   form.category = cat.name;
-  form.icon = cat.icon;
-  if (!form.name) {
-    form.name = cat.name;
+  const firstSub = cat.subCategories[0];
+  form.subCategory = firstSub?.name || "";
+  form.icon = firstSub?.icon || cat.icon;
+  if (!form.name || autoGeneratedNames.value.has(form.name)) {
+    form.name = form.subCategory || cat.name;
   }
 }
+
+function selectSubCategory(sub: SubCategoryMeta) {
+  form.subCategory = sub.name;
+  form.icon = sub.icon;
+  if (!form.name || autoGeneratedNames.value.has(form.name)) {
+    form.name = sub.name;
+  }
+}
+
+function toggleTag(tagName: string) {
+  if (form.tags.includes(tagName)) {
+    form.tags = form.tags.filter((t) => t !== tagName);
+  } else {
+    form.tags = [...form.tags, tagName];
+  }
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || !ledger.recordModalOpen) return;
+  if (currencyMenuOpen.value) {
+    currencyMenuOpen.value = false;
+    return;
+  }
+  if (activeAccountMenu.value) {
+    activeAccountMenu.value = null;
+    return;
+  }
+  if (datePickerOpen.value) {
+    datePickerOpen.value = false;
+    return;
+  }
+  ledger.closeRecordModal();
+}
+
+function handleDocumentClick(event: MouseEvent) {
+  const target = event.target as Node;
+  const menuRefMap: Record<Exclude<AccountMenuKey, null>, typeof singleWrapRef> = {
+    single: singleWrapRef,
+    from: fromWrapRef,
+    to: toWrapRef,
+    payFrom: payFromWrapRef,
+    debt: debtWrapRef,
+  };
+  if (currencyMenuOpen.value && currencyWrapRef.value && !currencyWrapRef.value.contains(target)) {
+    currencyMenuOpen.value = false;
+  }
+  if (activeAccountMenu.value) {
+    const wrap = menuRefMap[activeAccountMenu.value]?.value;
+    if (wrap && !wrap.contains(target)) {
+      activeAccountMenu.value = null;
+    }
+  }
+  if (datePickerOpen.value && dateWrapRef.value && !dateWrapRef.value.contains(target)) {
+    datePickerOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleKeydown);
+  document.addEventListener("click", handleDocumentClick);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", handleKeydown);
+  document.removeEventListener("click", handleDocumentClick);
+});
 
 watch(
   () => ledger.recordModalOpen,
   (open) => {
+    datePickerOpen.value = false;
+    activeAccountMenu.value = null;
+    currencyMenuOpen.value = false;
     if (!open) return;
     const preset = ledger.recordPreset;
     form.type = preset?.type ?? 0;
-    const defaultCat = categoryMetaList.find((c) => c.type === form.type) || categoryMetaList[0];
+    const defaultCat =
+      ledger.currentCategories.find((c) => c.type === form.type) ||
+      ledger.currentCategories[0] ||
+      categoryMetaList[0];
     form.category = preset?.category ?? defaultCat.name;
-    form.icon = preset?.icon ?? defaultCat.icon;
+    const matchedCat =
+      ledger.currentCategories.find((c) => c.type === form.type && c.name === form.category) ||
+      defaultCat;
+    const matchedSub =
+      matchedCat.subCategories.find((s) => s.name === preset?.subCategory) ||
+      matchedCat.subCategories[0];
+    form.subCategory = preset?.subCategory ?? matchedSub?.name ?? "";
+    form.icon = preset?.icon ?? matchedSub?.icon ?? matchedCat.icon;
     form.name = preset?.name ?? "";
     form.amountText = preset?.amount ? String(preset.amount) : "";
     form.account = preset?.account ?? ledger.accounts[0]?.name ?? "微信钱包";
-    form.date = ledger.selectedDate || "2026-11-29";
+    form.currency = preset?.currency ?? ledger.getAccountCurrency(form.account);
+    const defaultDest = ledger.accounts.find((a) => a.name !== form.account);
+    form.toAccount = preset?.toAccount ?? defaultDest?.name ?? "招商银行";
+    form.debtAccount = preset?.debtAccount ?? ledger.debtAccounts[0]?.name ?? "招商银行信用卡";
+    form.date = ledger.selectedDate || TODAY_STR;
     form.remark = preset?.remark ?? "";
+    form.tags = preset?.tags ? [...preset.tags] : [];
+
+    const [y, m] = form.date.split("-").map(Number);
+    if (y && m) {
+      pickerYear.value = y;
+      pickerMonth.value = m;
+    }
   }
 );
 
 function submitRecord() {
   const numericAmount = Number.parseFloat(form.amountText);
   if (!Number.isFinite(numericAmount) || numericAmount <= 0) return;
+  const originalAmount = Number(numericAmount.toFixed(2));
+  const isForeign = form.currency !== ledger.baseCurrency;
+  const amount = isForeign
+    ? Number(ledger.convertAmount(originalAmount, form.currency, ledger.baseCurrency).toFixed(2))
+    : originalAmount;
+  const currencyMeta = {
+    currency: ledger.baseCurrency,
+    originalAmount,
+    originalCurrency: form.currency,
+    tags: [...form.tags],
+  };
+  const foreignTag = isForeign
+    ? ` · 原币 ${selectedCurrencyMeta.value.symbol}${originalAmount.toLocaleString("zh-CN")} ${form.currency}`
+    : "";
 
-  ledger.addTransaction({
-    type: form.type,
-    amount: Number(numericAmount.toFixed(2)),
-    category: form.category,
-    icon: form.icon,
-    name: form.name || form.category,
-    account: form.account,
-    date: form.date,
-    remark: form.remark || `${form.account} · ${form.category}`,
-  });
+  if (form.type === 2) {
+    ledger.addTransaction({
+      type: 2,
+      amount,
+      ...currencyMeta,
+      category: "转账",
+      icon: "#icon-zhuanzhang",
+      name: form.name || "账户转账",
+      account: form.account,
+      toAccount: form.toAccount,
+      date: form.date,
+      remark: (form.remark || `${form.account} 转入 ${form.toAccount}`) + foreignTag,
+    });
+  } else if (form.type === 3) {
+    ledger.addTransaction({
+      type: 3,
+      amount,
+      ...currencyMeta,
+      category: "还款",
+      icon: "#icon-duizhangdan",
+      name: form.name || `${form.debtAccount}还款`,
+      account: form.account,
+      debtAccount: form.debtAccount,
+      date: form.date,
+      remark: (form.remark || `${form.account} 还款 ${form.debtAccount}`) + foreignTag,
+    });
+  } else {
+    ledger.addTransaction({
+      type: form.type,
+      amount,
+      ...currencyMeta,
+      category: form.category,
+      subCategory: form.subCategory || form.category,
+      icon: form.icon,
+      name: form.name || form.subCategory || form.category,
+      account: form.account,
+      date: form.date,
+      remark: (form.remark || `${form.account} · ${form.subCategory || form.category}`) + foreignTag,
+    });
+  }
 
   ledger.closeRecordModal();
 }
 </script>
 
 <style scoped lang="scss">
-.drawer-backdrop {
+.modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(20, 21, 24, 0.22);
-  backdrop-filter: blur(4px);
-  display: flex;
-  justify-content: flex-end;
+  padding: 20px;
+  background: rgba(20, 21, 24, 0.28);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
   z-index: 100;
-}
-
-.drawer-panel {
-  width: 100%;
-  max-width: 430px;
-  height: 100%;
-  background: var(--ht-surface);
-  border-left: 1px solid var(--ht-line);
-  display: flex;
-  flex-direction: column;
-  padding: 24px 26px;
-  box-shadow: -16px 0 42px rgba(20, 21, 24, 0.08);
   overflow-y: auto;
 }
 
-.drawer-header {
+.modal-card {
+  --modal-tone: var(--ht-money-expense);
+  --modal-tone-bg: var(--ht-money-expense-bg);
+  --modal-tone-border: rgba(232, 128, 123, 0.42);
+  --modal-tone-ring: rgba(232, 128, 123, 0.14);
+  --modal-tone-btn-ink: #ffffff;
+  --modal-tone-text: var(--ht-money-expense);
+
+  width: 100%;
+  max-width: 472px;
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  border-radius: var(--ht-radius-xl);
+  padding: 22px 24px 24px;
+  box-shadow: 0 24px 60px rgba(20, 21, 24, 0.16), 0 2px 8px rgba(20, 21, 24, 0.06);
+  display: flex;
+  flex-direction: column;
+
+  &--income {
+    --modal-tone: var(--ht-money-income);
+    --modal-tone-bg: var(--ht-money-income-bg);
+    --modal-tone-border: rgba(108, 223, 183, 0.55);
+    --modal-tone-ring: rgba(108, 223, 183, 0.18);
+    --modal-tone-btn-ink: #0f4734;
+    --modal-tone-text: #279c73;
+  }
+
+  &--transfer {
+    --modal-tone: var(--ht-money-transfer);
+    --modal-tone-bg: var(--ht-money-transfer-bg);
+    --modal-tone-border: rgba(109, 89, 254, 0.38);
+    --modal-tone-ring: rgba(109, 89, 254, 0.12);
+    --modal-tone-btn-ink: #ffffff;
+    --modal-tone-text: var(--ht-money-transfer);
+  }
+
+  &--repay {
+    --modal-tone: var(--ht-money-repay);
+    --modal-tone-bg: var(--ht-money-repay-bg);
+    --modal-tone-border: rgba(76, 164, 255, 0.42);
+    --modal-tone-ring: rgba(76, 164, 255, 0.14);
+    --modal-tone-btn-ink: #ffffff;
+    --modal-tone-text: var(--ht-money-repay);
+  }
+}
+
+.modal-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 18px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--ht-line);
 
   h2 {
     margin: 0;
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 700;
     color: var(--ht-ink);
   }
 
   p {
-    margin: 3px 0 0;
-    font-size: 12.5px;
+    margin: 2px 0 0;
+    font-size: 12px;
     color: var(--ht-ink-muted);
   }
 }
 
 .icon-close {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border: 1px solid var(--ht-line);
   border-radius: 9px;
   background: var(--ht-surface);
@@ -284,6 +1285,7 @@ function submitRecord() {
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 
   &:hover {
     background: var(--ht-surface-subtle);
@@ -291,12 +1293,58 @@ function submitRecord() {
   }
 }
 
-.drawer-form {
+.modal-form {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding-top: 20px;
-  flex: 1;
+  gap: 15px;
+  padding-top: 16px;
+}
+
+.tab-stage {
+  min-height: 282px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.category-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.subcat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.subcat-pill {
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+    color: var(--ht-ink);
+  }
+
+  &.is-active {
+    border-color: var(--modal-tone-border);
+    background: var(--modal-tone-bg);
+    color: var(--modal-tone-text);
+    font-weight: 600;
+  }
 }
 
 .type-tabs {
@@ -309,7 +1357,7 @@ function submitRecord() {
 }
 
 .type-tab {
-  height: 32px;
+  height: 31px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -345,8 +1393,8 @@ function submitRecord() {
 .amount-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 16px 18px;
+  gap: 4px;
+  padding: 13px 16px;
   border-radius: 14px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
@@ -385,20 +1433,208 @@ function submitRecord() {
   }
 }
 
+.amount-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.amount-box__tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .amount-box__label {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ht-ink-muted);
   font-weight: 500;
+}
+
+.currency-pill-wrap {
+  position: relative;
+}
+
+.currency-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink);
+  font-size: 11px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+  }
+
+  &.is-open {
+    background: var(--modal-tone-bg);
+    border-color: var(--modal-tone-border);
+    color: var(--modal-tone-text);
+    box-shadow: 0 0 0 3px var(--modal-tone-ring);
+  }
+}
+
+.currency-pill__tag {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--modal-tone-bg);
+  color: var(--modal-tone-text);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.currency-pill__chevron {
+  color: var(--ht-ink-muted);
+  display: inline-flex;
+  transition: transform 0.16s ease;
+
+  &.is-rotated {
+    transform: rotate(180deg);
+    color: var(--modal-tone-text);
+  }
+}
+
+.currency-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 224px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 6px;
+  border-radius: 13px;
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  box-shadow: var(--ht-shadow-float);
+  z-index: 28;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.currency-option {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+  }
+
+  &.is-selected {
+    background: var(--modal-tone-bg);
+
+    .currency-option__title {
+      color: var(--modal-tone-text);
+    }
+  }
+}
+
+.currency-option__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.currency-option__symbol {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--ht-surface-subtle);
+  border: 1px solid var(--ht-line);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ht-ink);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.currency-option__info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.currency-option__title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ht-ink);
+}
+
+.currency-option__base {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink-secondary);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.currency-option__sub {
+  font-size: 10.5px;
+  color: var(--ht-ink-muted);
+}
+
+.amount-box__meta {
+  min-height: 17px;
+  font-size: 11px;
+  color: var(--ht-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.payoff-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid rgba(76, 164, 255, 0.35);
+  background: var(--ht-money-repay-bg);
+  color: var(--ht-money-repay);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+
+  &:hover {
+    opacity: 0.85;
+  }
 }
 
 .amount-box__input-row {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
 }
 
 .amount-box__currency {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 650;
 }
 
@@ -407,24 +1643,85 @@ function submitRecord() {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 34px;
+  font-size: 31px;
   font-weight: 700;
   letter-spacing: -0.02em;
+  appearance: textfield;
+  -moz-appearance: textfield;
+
+  &::-webkit-outer-spin-button,
+  &::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
 
   &::placeholder {
     opacity: 0.35;
   }
 }
 
+.transfer-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--ht-surface-subtle);
+  border: 1px solid var(--ht-line);
+}
+
+.swap-btn {
+  width: 34px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-money-transfer);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.15s ease, background 0.15s ease;
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  &:hover {
+    border-color: rgba(109, 89, 254, 0.35);
+    background: var(--ht-money-transfer-bg);
+  }
+
+  &:active {
+    transform: rotate(180deg);
+  }
+}
+
+.flow-arrow {
+  width: 32px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--ht-money-repay-bg);
+  color: var(--ht-money-repay);
+  display: grid;
+  place-items: center;
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
 .field-group {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 
 .field-label {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ht-ink-secondary);
 }
@@ -432,15 +1729,15 @@ function submitRecord() {
 .category-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 7px;
 }
 
 .cat-chip {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 10px 6px;
+  gap: 4px;
+  padding: 8px 6px;
   border-radius: 10px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
@@ -455,27 +1752,31 @@ function submitRecord() {
   }
 
   &.is-active {
-    border-color: var(--ht-accent-border);
-    background: var(--ht-accent-soft);
-    color: var(--ht-accent);
+    border-color: var(--modal-tone-border);
+    background: var(--modal-tone-bg);
+    color: var(--modal-tone-text);
     font-weight: 600;
   }
 }
 
 .cat-chip__svg {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
 .field-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
+
+  &--single {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .text-input {
-  height: 38px;
-  padding: 0 12px;
+  height: 36px;
+  padding: 0 11px;
   border-radius: 9px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
@@ -485,14 +1786,384 @@ function submitRecord() {
   width: 100%;
 
   &:focus {
-    border-color: var(--ht-line-strong);
-    box-shadow: 0 0 0 3px rgba(20, 21, 24, 0.05);
+    border-color: var(--modal-tone-border);
+    box-shadow: 0 0 0 3px var(--modal-tone-ring);
   }
 }
 
-.drawer-footer {
-  margin-top: auto;
-  padding-top: 18px;
+.account-picker-wrap {
+  position: relative;
+}
+
+.account-trigger {
+  height: 36px;
+  padding: 0 28px 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  cursor: pointer;
+  position: relative;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+  }
+
+  &.is-open {
+    border-color: var(--modal-tone-border);
+    box-shadow: 0 0 0 3px var(--modal-tone-ring);
+  }
+}
+
+.account-trigger__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.account-trigger__name {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-mini-svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.select-chevron {
+  position: absolute;
+  right: 9px;
+  color: var(--ht-ink-muted);
+  pointer-events: none;
+  display: inline-flex;
+  transition: transform 0.16s ease;
+
+  &.is-rotated {
+    transform: rotate(180deg);
+    color: var(--modal-tone-text);
+  }
+}
+
+.account-popover {
+  position: absolute;
+  left: 0;
+  right: auto;
+  width: min(244px, 78vw);
+  max-height: 236px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  top: calc(100% + 6px);
+  padding: 6px;
+  border-radius: 13px;
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  box-shadow: var(--ht-shadow-float);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  &--right {
+    left: auto;
+    right: 0;
+  }
+
+  &--up {
+    top: auto;
+    bottom: calc(100% + 6px);
+  }
+}
+
+.account-popover__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-popover__group-title {
+  padding: 2px 9px 3px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--ht-ink-muted);
+}
+
+.account-option {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ht-ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+  }
+
+  &.is-selected {
+    background: var(--modal-tone-bg);
+
+    .account-option__name {
+      color: var(--modal-tone-text);
+      font-weight: 650;
+    }
+  }
+}
+
+.account-option__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.account-option__icon {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 7px;
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  display: grid;
+  place-items: center;
+}
+
+.account-option__info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.account-option__name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ht-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-option__remark {
+  font-size: 11px;
+  color: var(--ht-ink-muted);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-option__check {
+  color: var(--modal-tone-text);
+  flex: none;
+  display: inline-flex;
+}
+
+/* 定制日历触发器与弹出层 */
+.date-picker-wrap {
+  position: relative;
+}
+
+.date-trigger {
+  height: 36px;
+  padding: 0 10px 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+  }
+
+  &.is-open {
+    border-color: var(--modal-tone-border);
+    box-shadow: 0 0 0 3px var(--modal-tone-ring);
+  }
+}
+
+.date-trigger__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.date-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--modal-tone-bg);
+  color: var(--modal-tone-text);
+}
+
+.date-trigger__icon {
+  color: var(--ht-ink-muted);
+  flex: none;
+  display: inline-flex;
+}
+
+.date-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: 264px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  box-shadow: var(--ht-shadow-float);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dp-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ht-ink);
+}
+
+.dp-nav {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+    color: var(--ht-ink);
+  }
+}
+
+.dp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  color: var(--ht-ink-muted);
+  font-weight: 500;
+}
+
+.dp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.dp-cell {
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ht-ink);
+  font-size: 12px;
+  font-weight: 500;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+  }
+
+  &.is-outside {
+    color: #c7c9cf;
+  }
+
+  &.is-today {
+    border-color: var(--modal-tone-border);
+    background: var(--modal-tone-bg);
+    color: var(--modal-tone-text);
+    font-weight: 700;
+  }
+
+  &.is-selected {
+    background: var(--modal-tone);
+    border-color: var(--modal-tone);
+    color: var(--modal-tone-btn-ink);
+    font-weight: 700;
+  }
+}
+
+.dp-footer {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ht-line);
+}
+
+.dp-quick {
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--ht-ink);
+    background: var(--ht-surface-hover);
+  }
+
+  &--today {
+    border-color: var(--modal-tone-border);
+    background: var(--modal-tone-bg);
+    color: var(--modal-tone-text);
+    font-weight: 600;
+
+    &:hover {
+      filter: brightness(0.96);
+    }
+  }
+}
+
+.modal-footer {
+  padding-top: 14px;
   border-top: 1px solid var(--ht-line);
   display: grid;
   grid-template-columns: 1fr 1.6fr;
@@ -500,7 +2171,7 @@ function submitRecord() {
 }
 
 .btn-secondary {
-  height: 40px;
+  height: 38px;
   border-radius: 10px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
@@ -516,35 +2187,148 @@ function submitRecord() {
 }
 
 .btn-submit {
-  height: 40px;
+  height: 38px;
   border-radius: 10px;
   border: 0;
-  background: var(--ht-accent);
-  color: #ffffff;
+  background: var(--modal-tone);
+  color: var(--modal-tone-btn-ink);
   font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: filter 0.15s ease, background 0.18s ease, color 0.18s ease;
+
+  &:hover {
+    filter: brightness(0.94);
+  }
+}
+
+.modal-pop-enter-active,
+.modal-pop-leave-active {
+  transition: opacity 0.18s ease;
+
+  .modal-card {
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  }
+}
+
+.modal-pop-enter-from,
+.modal-pop-leave-to {
+  opacity: 0;
+
+  .modal-card {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+.tag-picker-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.tag-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tag-picker-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--modal-tone-text);
   font-weight: 600;
+}
+
+.tag-clear-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ht-ink-muted);
+  font-size: 11px;
   cursor: pointer;
 
   &:hover {
-    background: var(--ht-accent-hover);
+    color: var(--ht-ink);
   }
 }
 
-.drawer-fade-enter-active,
-.drawer-fade-leave-active {
-  transition: opacity 0.2s ease;
+.tag-picker-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 
-  .drawer-panel {
-    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+.tag-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+    color: var(--ht-ink);
+  }
+
+  &.is-active {
+    border-color: color-mix(in srgb, var(--tag-color) 50%, transparent);
+    background: color-mix(in srgb, var(--tag-color) 13%, #ffffff);
+    color: var(--tag-color);
+    font-weight: 650;
   }
 }
 
-.drawer-fade-enter-from,
-.drawer-fade-leave-to {
+.tag-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tag-color);
+  flex: none;
+}
+
+.picker-pop-enter-active,
+.picker-pop-leave-active {
+  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.picker-pop-enter-from,
+.picker-pop-leave-to {
   opacity: 0;
+  transform: translateY(4px) scale(0.98);
+}
 
-  .drawer-panel {
-    transform: translateX(100%);
+@media (max-width: 520px) {
+  .modal-card {
+    padding: 18px;
+  }
+
+  .tab-stage {
+    min-height: 348px;
+  }
+
+  .field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .transfer-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .swap-btn,
+  .flow-arrow {
+    justify-self: center;
   }
 }
 </style>

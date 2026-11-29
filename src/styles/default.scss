@@ -106,18 +106,18 @@
 	transform: translateY(-50%);
     &-red {
         @extend .money;
-        color: #E8807B;
+        color: var(--ht-money-expense);
     }
     &-green {
         @extend .money;
-        color: #6CDFB7;
+        color: var(--ht-money-income);
     }
     &-blue {
         @extend .money;
-        color: #4CA4FF;
+        color: var(--ht-money-repay);
     }
     &-purple {
         @extend .money;
-        color: #6D59FE;
+        color: var(--ht-money-transfer);
     }
 }

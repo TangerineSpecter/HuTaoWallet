@@ -1,19 +1,61 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { allAccountIconPresets } from "@/components/wallet/accountIcons";
+import { allCategoryIconPresets } from "@/components/wallet/categoryIcons";
+import { MONEY_COLORS } from "@/styles/moneyColors";
 import { assetsList } from "@/views/main/components/assetsData";
 
 export type RecordType = 0 | 1 | 2 | 3; // 0: 支出, 1: 收入, 2: 转账, 3: 还款
 
 export interface LedgerTransaction {
   id: string;
+  book?: string;
   date: string; // YYYY-MM-DD
   category: string;
+  subCategory?: string;
+  tags?: string[];
   name: string;
   remark: string;
   account: string;
+  toAccount?: string;
+  debtAccount?: string;
   amount: number;
+  currency?: CurrencyCode;
+  originalAmount?: number;
+  originalCurrency?: CurrencyCode;
   type: RecordType;
   icon: string;
+}
+
+export interface LedgerTag {
+  id: string;
+  name: string;
+  color: string;
+  description?: string;
+}
+
+export type AccountCategory = "资金账户" | "信用账户" | "充值账户" | "理财账户";
+
+export interface AssetAccount {
+  id: string;
+  name: string;
+  remark: string;
+  path: string;
+  type: "电子钱包" | "储蓄卡" | "充值账户" | "理财账户";
+  category: "资金账户" | "充值账户" | "理财账户";
+  balance: number;
+  currency: CurrencyCode;
+  money?: string;
+}
+
+export interface DebtAccount {
+  id: string;
+  name: string;
+  remark: string;
+  path: string;
+  category: "信用账户";
+  balance: number;
+  currency: CurrencyCode;
 }
 
 export interface LedgerReminder {
@@ -32,6 +74,7 @@ export interface QuickTemplate {
   id: string;
   label: string;
   category: string;
+  subCategory: string;
   name: string;
   amount: number;
   account: string;
@@ -44,6 +87,8 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-1",
     date: "2026-11-29",
     category: "娱乐",
+    subCategory: "游戏充值",
+    tags: ["胡桃相关", "冲动消费"],
     name: "原神氪金",
     remark: "微信钱包 · 胡桃命座",
     account: "微信钱包",
@@ -55,6 +100,8 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-2",
     date: "2026-11-29",
     category: "餐饮",
+    subCategory: "正餐聚会",
+    tags: ["聚会请客", "胡桃相关"],
     name: "请胡桃吃饭",
     remark: "微信钱包 · 琉璃亭晚餐",
     account: "微信钱包",
@@ -66,17 +113,34 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-3",
     date: "2026-11-28",
     category: "转账",
+    subCategory: "账户互转",
     name: "日常转账",
     remark: "招商银行 3935 转给 胡桃",
     account: "招商银行",
+    toAccount: "微信钱包",
     amount: 1314,
     type: 2,
     icon: "#icon-zhuanzhang",
   },
   {
+    id: "tx-15",
+    date: "2026-11-27",
+    category: "餐饮",
+    subCategory: "水果零食",
+    tags: ["日常必需"],
+    name: "鲜果与零食采购",
+    remark: "微信钱包 · 盒马生鲜",
+    account: "微信钱包",
+    amount: 62,
+    type: 0,
+    icon: "#icon-canyin",
+  },
+  {
     id: "tx-4",
     date: "2026-11-26",
     category: "住房",
+    subCategory: "房租月供",
+    tags: ["日常必需"],
     name: "11 月房租与物业",
     remark: "招商银行 储蓄卡 3935",
     account: "招商银行",
@@ -88,6 +152,8 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-5",
     date: "2026-11-25",
     category: "餐饮",
+    subCategory: "咖啡茶饮",
+    tags: ["日常必需"],
     name: "手冲咖啡与下午茶",
     remark: "微信钱包 · 工作室楼下",
     account: "微信钱包",
@@ -99,17 +165,33 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-6",
     date: "2026-11-24",
     category: "还款",
+    subCategory: "信用卡还款",
     name: "账单还款",
     remark: "微信钱包 还款 钟离",
     account: "微信钱包",
+    debtAccount: "招商银行信用卡",
     amount: 1200,
     type: 3,
     icon: "#icon-duizhangdan",
   },
   {
+    id: "tx-16",
+    date: "2026-11-23",
+    category: "餐饮",
+    subCategory: "外卖夜宵",
+    name: "加班烧烤外卖",
+    remark: "微信钱包 · 外卖平台",
+    account: "微信钱包",
+    amount: 76,
+    type: 0,
+    icon: "#icon-canyin",
+  },
+  {
     id: "tx-7",
     date: "2026-11-22",
     category: "交通",
+    subCategory: "机场高铁",
+    tags: ["可报销", "日常必需"],
     name: "机场快线与打车",
     remark: "中信银行 储蓄卡 6423",
     account: "中信银行",
@@ -118,9 +200,22 @@ const initialTransactions: LedgerTransaction[] = [
     icon: "#icon-chuzuche",
   },
   {
+    id: "tx-17",
+    date: "2026-11-21",
+    category: "理财",
+    subCategory: "货币基金",
+    name: "余额理财周收益",
+    remark: "招商银行 · 稳健活期",
+    account: "招商银行",
+    amount: 185,
+    type: 1,
+    icon: "#icon-chongqianbao",
+  },
+  {
     id: "tx-8",
     date: "2026-11-20",
     category: "宠物",
+    subCategory: "主粮零食",
     name: "主粮与猫砂补货",
     remark: "招商银行 储蓄卡 3935",
     account: "招商银行",
@@ -132,6 +227,8 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-9",
     date: "2026-11-18",
     category: "兼职",
+    subCategory: "设计咨询",
+    tags: ["可报销"],
     name: "设计咨询结款",
     remark: "招商银行 储蓄卡 3935",
     account: "招商银行",
@@ -140,9 +237,22 @@ const initialTransactions: LedgerTransaction[] = [
     icon: "#icon-chongqianbao",
   },
   {
+    id: "tx-18",
+    date: "2026-11-16",
+    category: "餐饮",
+    subCategory: "咖啡茶饮",
+    name: "桂花乌龙拿铁",
+    remark: "微信钱包 · 午后提神",
+    account: "微信钱包",
+    amount: 34,
+    type: 0,
+    icon: "#icon-xiawucha",
+  },
+  {
     id: "tx-10",
     date: "2026-11-15",
     category: "日用品",
+    subCategory: "洗护清洁",
     name: "家居洗护采购",
     remark: "微信钱包 · 商超",
     account: "微信钱包",
@@ -151,9 +261,22 @@ const initialTransactions: LedgerTransaction[] = [
     icon: "#icon-xiyuyongpin",
   },
   {
+    id: "tx-19",
+    date: "2026-11-13",
+    category: "交通",
+    subCategory: "地铁公交",
+    name: "本周通勤地铁卡充值",
+    remark: "微信钱包 · 乘车码",
+    account: "微信钱包",
+    amount: 45,
+    type: 0,
+    icon: "#icon-chuzuche",
+  },
+  {
     id: "tx-11",
     date: "2026-11-10",
     category: "工资",
+    subCategory: "基本薪资",
     name: "11 月薪资入账",
     remark: "招商银行 储蓄卡 3935",
     account: "招商银行",
@@ -165,6 +288,7 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-12",
     date: "2026-11-08",
     category: "餐饮",
+    subCategory: "正餐聚会",
     name: "周末聚餐",
     remark: "中信银行 储蓄卡 6423",
     account: "中信银行",
@@ -173,9 +297,24 @@ const initialTransactions: LedgerTransaction[] = [
     icon: "#icon-canyin",
   },
   {
+    id: "tx-20",
+    date: "2026-11-06",
+    category: "娱乐",
+    subCategory: "影音会员",
+    tags: ["自动续费"],
+    name: "音乐与视频联名会员",
+    remark: "微信钱包 · 自动续费",
+    account: "微信钱包",
+    amount: 45,
+    type: 0,
+    icon: "#icon-youxi",
+  },
+  {
     id: "tx-13",
     date: "2026-11-04",
     category: "通信",
+    subCategory: "手机话费",
+    tags: ["自动续费", "日常必需"],
     name: "手机宽带月租",
     remark: "微信钱包 自动扣款",
     account: "微信钱包",
@@ -187,6 +326,7 @@ const initialTransactions: LedgerTransaction[] = [
     id: "tx-14",
     date: "2026-11-02",
     category: "餐饮",
+    subCategory: "日常简餐",
     name: "早餐与通勤简餐",
     remark: "微信钱包",
     account: "微信钱包",
@@ -194,6 +334,140 @@ const initialTransactions: LedgerTransaction[] = [
     type: 0,
     icon: "#icon-zaocan",
   },
+  {
+    id: "tx-trv-1",
+    book: "旅行基金",
+    date: "2026-11-26",
+    category: "交通",
+    subCategory: "机票高铁",
+    tags: ["可报销"],
+    name: "京都往返机票",
+    remark: "招商银行 · 原币 ¥48,000 JPY",
+    account: "招商银行",
+    amount: 2313.6,
+    currency: "CNY",
+    originalAmount: 48000,
+    originalCurrency: "JPY",
+    type: 0,
+    icon: "#icon-chuzuche",
+  },
+  {
+    id: "tx-trv-2",
+    book: "旅行基金",
+    date: "2026-11-27",
+    category: "住宿",
+    subCategory: "温泉旅馆",
+    tags: ["聚会请客"],
+    name: "岚山温泉旅馆两晚",
+    remark: "招商银行 · 原币 ¥36,000 JPY",
+    account: "招商银行",
+    amount: 1735.2,
+    currency: "CNY",
+    originalAmount: 36000,
+    originalCurrency: "JPY",
+    type: 0,
+    icon: "#icon-chuang",
+  },
+  {
+    id: "tx-trv-3",
+    book: "旅行基金",
+    date: "2026-11-28",
+    category: "餐饮",
+    subCategory: "特色正餐",
+    name: "怀石料理与茶室",
+    remark: "微信钱包",
+    account: "微信钱包",
+    amount: 640,
+    type: 0,
+    icon: "#icon-canyin",
+  },
+  {
+    id: "tx-trv-4",
+    book: "旅行基金",
+    date: "2026-11-15",
+    category: "经费",
+    subCategory: "预算拨入",
+    name: "旅行专项预算拨入",
+    remark: "招商银行",
+    account: "招商银行",
+    amount: 6000,
+    type: 1,
+    icon: "#icon-chongqianbao",
+  },
+  {
+    id: "tx-pet-1",
+    book: "宠物专项",
+    date: "2026-11-24",
+    category: "主粮零食",
+    subCategory: "进口猫粮",
+    tags: ["日常必需"],
+    name: "烘焙猫粮囤货",
+    remark: "微信钱包 · 宠爱商店",
+    account: "微信钱包",
+    amount: 468,
+    type: 0,
+    icon: "#icon-chongwu",
+  },
+  {
+    id: "tx-pet-2",
+    book: "宠物专项",
+    date: "2026-11-19",
+    category: "医疗健康",
+    subCategory: "体内外驱虫",
+    tags: ["日常必需"],
+    name: "月度驱虫与体检",
+    remark: "中信银行 · 宠物医院",
+    account: "中信银行",
+    amount: 280,
+    type: 0,
+    icon: "#icon-duizhangdan",
+  },
+  {
+    id: "tx-pet-3",
+    book: "宠物专项",
+    date: "2026-11-05",
+    category: "专项补贴",
+    subCategory: "预算拨入",
+    name: "11 月养宠专项资金",
+    remark: "微信钱包",
+    account: "微信钱包",
+    amount: 1200,
+    type: 1,
+    icon: "#icon-chongqianbao",
+  },
+  // 2026 全年历史月度示例流水（用于年视图与跨月对比）
+  { id: "tx-h-10a", book: "默认账本", date: "2026-10-10", category: "工资", subCategory: "基本薪资", name: "10 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-10b", book: "默认账本", date: "2026-10-25", category: "住房", subCategory: "房租月供", name: "10 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-10c", book: "默认账本", date: "2026-10-18", category: "餐饮", subCategory: "正餐聚会", name: "秋日火锅聚餐", remark: "微信钱包", account: "微信钱包", amount: 860, type: 0, icon: "#icon-canyin" },
+  { id: "tx-h-10d", book: "旅行基金", date: "2026-10-03", category: "游玩", subCategory: "景点门票", name: "国庆古镇门票与交通", remark: "中信银行", account: "中信银行", amount: 1480, type: 0, icon: "#icon-youxi" },
+  { id: "tx-h-09a", book: "默认账本", date: "2026-09-10", category: "工资", subCategory: "基本薪资", name: "9 月薪资与奖金", remark: "招商银行", account: "招商银行", amount: 14200, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-09b", book: "默认账本", date: "2026-09-25", category: "住房", subCategory: "房租月供", name: "9 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-09c", book: "默认账本", date: "2026-09-14", category: "日用品", subCategory: "数码百货", name: "换季衣物与数码配件", remark: "微信钱包", account: "微信钱包", amount: 1580, type: 0, icon: "#icon-xiyuyongpin" },
+  { id: "tx-h-09d", book: "宠物专项", date: "2026-09-20", category: "主粮零食", subCategory: "罐头冻干", name: "猫咪主粮冻干补货", remark: "微信钱包", account: "微信钱包", amount: 520, type: 0, icon: "#icon-chongwu" },
+  { id: "tx-h-08a", book: "默认账本", date: "2026-08-10", category: "工资", subCategory: "基本薪资", name: "8 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-08b", book: "默认账本", date: "2026-08-25", category: "住房", subCategory: "房租月供", name: "8 月房租与水电", remark: "招商银行", account: "招商银行", amount: 3420, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-08c", book: "旅行基金", date: "2026-08-16", category: "住宿", subCategory: "酒店民宿", name: "海滨度假民宿预订", remark: "招商银行", account: "招商银行", amount: 2650, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-07a", book: "默认账本", date: "2026-07-10", category: "工资", subCategory: "基本薪资", name: "7 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-07b", book: "默认账本", date: "2026-07-25", category: "住房", subCategory: "房租月供", name: "7 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-07c", book: "默认账本", date: "2026-07-19", category: "餐饮", subCategory: "咖啡茶饮", name: "夏季冰饮与餐饮", remark: "微信钱包", account: "微信钱包", amount: 940, type: 0, icon: "#icon-xiawucha" },
+  { id: "tx-h-06a", book: "默认账本", date: "2026-06-10", category: "工资", subCategory: "绩效奖金", name: "6 月薪资与年中绩效", remark: "招商银行", account: "招商银行", amount: 16800, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-06b", book: "默认账本", date: "2026-06-18", category: "日用品", subCategory: "数码百货", name: "618 居家电器换新", remark: "招商银行", account: "招商银行", amount: 2890, type: 0, icon: "#icon-xiyuyongpin" },
+  { id: "tx-h-06c", book: "默认账本", date: "2026-06-25", category: "住房", subCategory: "房租月供", name: "6 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-05a", book: "默认账本", date: "2026-05-10", category: "工资", subCategory: "基本薪资", name: "5 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-05b", book: "旅行基金", date: "2026-05-02", category: "餐饮", subCategory: "特色正餐", name: "五一川渝美食之旅", remark: "微信钱包", account: "微信钱包", amount: 1920, type: 0, icon: "#icon-canyin" },
+  { id: "tx-h-05c", book: "默认账本", date: "2026-05-25", category: "住房", subCategory: "房租月供", name: "5 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-04a", book: "默认账本", date: "2026-04-10", category: "工资", subCategory: "基本薪资", name: "4 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-04b", book: "默认账本", date: "2026-04-25", category: "住房", subCategory: "房租月供", name: "4 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-04c", book: "宠物专项", date: "2026-04-12", category: "医疗健康", subCategory: "年度疫苗", name: "春季年度疫苗加强针", remark: "中信银行", account: "中信银行", amount: 460, type: 0, icon: "#icon-duizhangdan" },
+  { id: "tx-h-03a", book: "默认账本", date: "2026-03-10", category: "工资", subCategory: "基本薪资", name: "3 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-03b", book: "默认账本", date: "2026-03-25", category: "住房", subCategory: "房租月供", name: "3 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-03c", book: "默认账本", date: "2026-03-17", category: "交通", subCategory: "机场高铁", name: "春游高铁往返", remark: "中信银行", account: "中信银行", amount: 680, type: 0, icon: "#icon-chuzuche" },
+  { id: "tx-h-02a", book: "默认账本", date: "2026-02-10", category: "工资", subCategory: "基本薪资", name: "2 月薪资入账", remark: "招商银行", account: "招商银行", amount: 12500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-02b", book: "默认账本", date: "2026-02-04", category: "餐饮", subCategory: "正餐聚会", name: "春节团圆家宴年货", remark: "微信钱包", account: "微信钱包", amount: 2150, type: 0, icon: "#icon-canyin" },
+  { id: "tx-h-02c", book: "默认账本", date: "2026-02-25", category: "住房", subCategory: "房租月供", name: "2 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-01a", book: "默认账本", date: "2026-01-10", category: "工资", subCategory: "基本薪资", name: "1 月薪资与年终奖", remark: "招商银行", account: "招商银行", amount: 22500, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-01b", book: "默认账本", date: "2026-01-25", category: "住房", subCategory: "房租月供", name: "1 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
+  { id: "tx-h-01c", book: "旅行基金", date: "2026-01-20", category: "经费", subCategory: "预算拨入", name: "年度旅行基金启动金", remark: "招商银行", account: "招商银行", amount: 5000, type: 1, icon: "#icon-chongqianbao" },
 ];
 
 const initialReminders: LedgerReminder[] = [
@@ -226,6 +500,7 @@ export const quickTemplates: QuickTemplate[] = [
     id: "tpl-coffee",
     label: "日常咖啡",
     category: "餐饮",
+    subCategory: "咖啡茶饮",
     name: "手冲咖啡",
     amount: 32,
     account: "微信钱包",
@@ -236,6 +511,7 @@ export const quickTemplates: QuickTemplate[] = [
     id: "tpl-lunch",
     label: "工作日午餐",
     category: "餐饮",
+    subCategory: "日常简餐",
     name: "工作午餐",
     amount: 45,
     account: "微信钱包",
@@ -246,6 +522,7 @@ export const quickTemplates: QuickTemplate[] = [
     id: "tpl-taxi",
     label: "加班打车",
     category: "交通",
+    subCategory: "打车出行",
     name: "打车回家",
     amount: 38,
     account: "中信银行",
@@ -256,6 +533,7 @@ export const quickTemplates: QuickTemplate[] = [
     id: "tpl-game",
     label: "月卡续费",
     category: "娱乐",
+    subCategory: "游戏充值",
     name: "小月卡续费",
     amount: 30,
     account: "微信钱包",
@@ -264,46 +542,526 @@ export const quickTemplates: QuickTemplate[] = [
   },
 ];
 
-export const categoryMetaList = [
-  { name: "餐饮", icon: "#icon-canyin", type: 0 as RecordType },
-  { name: "住房", icon: "#icon-chuang", type: 0 as RecordType },
-  { name: "交通", icon: "#icon-chuzuche", type: 0 as RecordType },
-  { name: "娱乐", icon: "#icon-youxi", type: 0 as RecordType },
-  { name: "宠物", icon: "#icon-chongwu", type: 0 as RecordType },
-  { name: "日用品", icon: "#icon-xiyuyongpin", type: 0 as RecordType },
-  { name: "通信", icon: "#icon-WiFi", type: 0 as RecordType },
-  { name: "工资", icon: "#icon-chongqianbao", type: 1 as RecordType },
-  { name: "兼职", icon: "#icon-chongqianbao", type: 1 as RecordType },
-  { name: "转账", icon: "#icon-zhuanzhang", type: 2 as RecordType },
-  { name: "还款", icon: "#icon-duizhangdan", type: 3 as RecordType },
+export type CurrencyCode = "CNY" | "USD" | "HKD" | "JPY" | "EUR" | "GBP";
+
+export interface BookMeta {
+  id: string;
+  name: string;
+  description: string;
+  currency: CurrencyCode;
+}
+
+export interface ExchangeRateItem {
+  code: CurrencyCode;
+  name: string;
+  symbol: string;
+  /** 1 单位该货币折合人民币（CNY）金额 */
+  rateToCny: number;
+  updatedAt: string;
+  source: "内置基准" | "手动校准";
+}
+
+export interface SubCategoryMeta {
+  name: string;
+  icon: string;
+}
+
+export interface CategoryMeta {
+  name: string;
+  icon: string;
+  type: RecordType;
+  subCategories: SubCategoryMeta[];
+}
+
+export const categoryIconPresets = allCategoryIconPresets;
+
+export const categoryMetaList: CategoryMeta[] = [
+  {
+    name: "餐饮",
+    icon: "#icon-canyin",
+    type: 0,
+    subCategories: [
+      { name: "日常简餐", icon: "#icon-zaocan" },
+      { name: "正餐聚会", icon: "#icon-canyin" },
+      { name: "咖啡茶饮", icon: "#icon-xiawucha" },
+      { name: "水果零食", icon: "#cat-fruit" },
+      { name: "外卖夜宵", icon: "#cat-noodle" },
+    ],
+  },
+  {
+    name: "住房",
+    icon: "#icon-chuang",
+    type: 0,
+    subCategories: [
+      { name: "房租月供", icon: "#icon-chuang" },
+      { name: "物业水电", icon: "#cat-bolt" },
+      { name: "家居维修", icon: "#cat-tools" },
+    ],
+  },
+  {
+    name: "交通",
+    icon: "#icon-chuzuche",
+    type: 0,
+    subCategories: [
+      { name: "打车出行", icon: "#icon-chuzuche" },
+      { name: "地铁公交", icon: "#cat-subway" },
+      { name: "机场高铁", icon: "#cat-plane" },
+      { name: "加油停车", icon: "#cat-fuel" },
+    ],
+  },
+  {
+    name: "娱乐",
+    icon: "#icon-youxi",
+    type: 0,
+    subCategories: [
+      { name: "游戏充值", icon: "#icon-youxi" },
+      { name: "影音会员", icon: "#cat-film" },
+      { name: "线下演出", icon: "#cat-music" },
+      { name: "运动健身", icon: "#cat-sport" },
+    ],
+  },
+  {
+    name: "宠物",
+    icon: "#icon-chongwu",
+    type: 0,
+    subCategories: [
+      { name: "主粮零食", icon: "#icon-chongwu" },
+      { name: "猫砂用品", icon: "#cat-clean" },
+      { name: "洗护医疗", icon: "#cat-med" },
+    ],
+  },
+  {
+    name: "日用品",
+    icon: "#icon-xiyuyongpin",
+    type: 0,
+    subCategories: [
+      { name: "洗护清洁", icon: "#icon-xiyuyongpin" },
+      { name: "数码百货", icon: "#cat-bag" },
+      { name: "服饰美妆", icon: "#cat-clothes" },
+    ],
+  },
+  {
+    name: "通信",
+    icon: "#icon-WiFi",
+    type: 0,
+    subCategories: [
+      { name: "手机话费", icon: "#cat-phone" },
+      { name: "家庭宽带", icon: "#icon-WiFi" },
+      { name: "云盘订阅", icon: "#cat-film" },
+    ],
+  },
+  {
+    name: "工资",
+    icon: "#icon-chongqianbao",
+    type: 1,
+    subCategories: [
+      { name: "基本薪资", icon: "#icon-chongqianbao" },
+      { name: "绩效奖金", icon: "#cat-award" },
+      { name: "补贴报销", icon: "#icon-duizhangdan" },
+    ],
+  },
+  {
+    name: "兼职",
+    icon: "#cat-briefcase",
+    type: 1,
+    subCategories: [
+      { name: "设计咨询", icon: "#cat-briefcase" },
+      { name: "技术外包", icon: "#cat-phone" },
+      { name: "稿费收益", icon: "#cat-book" },
+    ],
+  },
+  {
+    name: "理财",
+    icon: "#cat-trend",
+    type: 1,
+    subCategories: [
+      { name: "货币基金", icon: "#cat-trend" },
+      { name: "分红利息", icon: "#cat-award" },
+      { name: "闲置转卖", icon: "#cat-gift" },
+    ],
+  },
+  {
+    name: "转账",
+    icon: "#icon-zhuanzhang",
+    type: 2,
+    subCategories: [{ name: "账户互转", icon: "#icon-zhuanzhang" }],
+  },
+  {
+    name: "还款",
+    icon: "#icon-duizhangdan",
+    type: 3,
+    subCategories: [{ name: "信用卡还款", icon: "#icon-duizhangdan" }],
+  },
 ];
+
+const travelCategories: CategoryMeta[] = [
+  {
+    name: "交通",
+    icon: "#cat-plane",
+    type: 0,
+    subCategories: [
+      { name: "机票高铁", icon: "#cat-plane" },
+      { name: "当地打车", icon: "#icon-chuzuche" },
+      { name: "交通卡券", icon: "#cat-subway" },
+      { name: "租车加油", icon: "#cat-fuel" },
+    ],
+  },
+  {
+    name: "住宿",
+    icon: "#icon-chuang",
+    type: 0,
+    subCategories: [
+      { name: "酒店民宿", icon: "#icon-chuang" },
+      { name: "温泉旅馆", icon: "#cat-home" },
+      { name: "青旅营地", icon: "#cat-compass" },
+    ],
+  },
+  {
+    name: "餐饮",
+    icon: "#icon-canyin",
+    type: 0,
+    subCategories: [
+      { name: "特色正餐", icon: "#icon-canyin" },
+      { name: "街头小吃", icon: "#cat-noodle" },
+      { name: "甜品咖啡", icon: "#cat-cake" },
+    ],
+  },
+  {
+    name: "游玩",
+    icon: "#cat-compass",
+    type: 0,
+    subCategories: [
+      { name: "景点门票", icon: "#cat-compass" },
+      { name: "展览演出", icon: "#cat-camera" },
+      { name: "城市漫步", icon: "#cat-sport" },
+    ],
+  },
+  {
+    name: "购物",
+    icon: "#icon-hanglijicun",
+    type: 0,
+    subCategories: [
+      { name: "伴手礼", icon: "#cat-gift" },
+      { name: "免税百货", icon: "#cat-bag" },
+      { name: "药妆服饰", icon: "#cat-clothes" },
+    ],
+  },
+  {
+    name: "经费",
+    icon: "#icon-chongqianbao",
+    type: 1,
+    subCategories: [
+      { name: "预算拨入", icon: "#icon-chongqianbao" },
+      { name: "旅伴 AA", icon: "#cat-gift" },
+      { name: "退税返现", icon: "#icon-duizhangdan" },
+    ],
+  },
+  {
+    name: "转账",
+    icon: "#icon-zhuanzhang",
+    type: 2,
+    subCategories: [{ name: "账户互转", icon: "#icon-zhuanzhang" }],
+  },
+  {
+    name: "还款",
+    icon: "#icon-duizhangdan",
+    type: 3,
+    subCategories: [{ name: "信用卡还款", icon: "#icon-duizhangdan" }],
+  },
+];
+
+const petCategories: CategoryMeta[] = [
+  {
+    name: "主粮零食",
+    icon: "#icon-chongwu",
+    type: 0,
+    subCategories: [
+      { name: "进口猫粮", icon: "#icon-chongwu" },
+      { name: "罐头冻干", icon: "#cat-fruit" },
+      { name: "营养补剂", icon: "#cat-med" },
+      { name: "零食肉条", icon: "#cat-cake" },
+    ],
+  },
+  {
+    name: "日用耗材",
+    icon: "#icon-xiyuyongpin",
+    type: 0,
+    subCategories: [
+      { name: "猫砂除臭", icon: "#cat-clean" },
+      { name: "玩具抓板", icon: "#icon-youxi" },
+      { name: "窝垫食盆", icon: "#cat-home" },
+    ],
+  },
+  {
+    name: "医疗健康",
+    icon: "#cat-med",
+    type: 0,
+    subCategories: [
+      { name: "年度疫苗", icon: "#cat-med" },
+      { name: "体内外驱虫", icon: "#cat-clean" },
+      { name: "体检化验", icon: "#icon-duizhangdan" },
+    ],
+  },
+  {
+    name: "洗护寄养",
+    icon: "#cat-home",
+    type: 0,
+    subCategories: [
+      { name: "美容洗澡", icon: "#icon-xiyuyongpin" },
+      { name: "假期寄养", icon: "#cat-home" },
+    ],
+  },
+  {
+    name: "专项补贴",
+    icon: "#icon-chongqianbao",
+    type: 1,
+    subCategories: [
+      { name: "预算拨入", icon: "#icon-chongqianbao" },
+      { name: "闲置转卖", icon: "#cat-gift" },
+      { name: "好友投喂", icon: "#cat-award" },
+    ],
+  },
+  {
+    name: "转账",
+    icon: "#icon-zhuanzhang",
+    type: 2,
+    subCategories: [{ name: "账户互转", icon: "#icon-zhuanzhang" }],
+  },
+  {
+    name: "还款",
+    icon: "#icon-duizhangdan",
+    type: 3,
+    subCategories: [{ name: "信用卡还款", icon: "#icon-duizhangdan" }],
+  },
+];
+
+function cloneCategoryList(list: CategoryMeta[]): CategoryMeta[] {
+  return list.map((item) => ({
+    ...item,
+    subCategories: item.subCategories.map((sub) => ({ ...sub })),
+  }));
+}
+
+const initialExchangeRates: ExchangeRateItem[] = [
+  { code: "CNY", name: "人民币", symbol: "¥", rateToCny: 1, updatedAt: "2026-11-29 09:00", source: "内置基准" },
+  { code: "USD", name: "美元", symbol: "$", rateToCny: 7.245, updatedAt: "2026-11-29 09:00", source: "内置基准" },
+  { code: "HKD", name: "港元", symbol: "HK$", rateToCny: 0.931, updatedAt: "2026-11-29 09:00", source: "内置基准" },
+  { code: "JPY", name: "日元", symbol: "¥", rateToCny: 0.0482, updatedAt: "2026-11-29 09:00", source: "内置基准" },
+  { code: "EUR", name: "欧元", symbol: "€", rateToCny: 7.652, updatedAt: "2026-11-29 09:00", source: "内置基准" },
+  { code: "GBP", name: "英镑", symbol: "£", rateToCny: 9.184, updatedAt: "2026-11-29 09:00", source: "内置基准" },
+];
+
+export const tagColorPresets: { color: string; label: string }[] = [
+  { color: MONEY_COLORS.expense, label: "珊瑚红" },
+  { color: MONEY_COLORS.accent, label: "胡桃朱" },
+  { color: MONEY_COLORS.income, label: "薄荷青" },
+  { color: MONEY_COLORS.repay, label: "晴空蓝" },
+  { color: MONEY_COLORS.transfer, label: "紫罗兰" },
+  { color: MONEY_COLORS.amber, label: "琥珀金" },
+  { color: "#64748B", label: "玄石灰" },
+];
+
+const initialTags: LedgerTag[] = [
+  { id: "tag-1", name: "日常必需", color: MONEY_COLORS.repay, description: "刚需生活、通勤与房租支出" },
+  { id: "tag-2", name: "聚会请客", color: MONEY_COLORS.expense, description: "亲友聚餐与人情往来" },
+  { id: "tag-3", name: "可报销", color: MONEY_COLORS.income, description: "差旅、办公或代垫可报销项目" },
+  { id: "tag-4", name: "冲动消费", color: MONEY_COLORS.amber, description: "非计划购物或娱乐氪金" },
+  { id: "tag-5", name: "自动续费", color: MONEY_COLORS.transfer, description: "会员订阅与周期扣款项" },
+  { id: "tag-6", name: "胡桃相关", color: MONEY_COLORS.accent, description: "往生堂主题周边与特别活动" },
+];
+
+export const accountIconPresets = allAccountIconPresets;
 
 export const useLedgerStore = defineStore("ledger", () => {
   const { assetsData } = assetsList();
-  const accounts = ref(
-    assetsData.map((item, idx) => ({
+  const baseCurrency = ref<CurrencyCode>("CNY");
+  const weekStart = ref<"周一" | "周日">("周一");
+  const billReminder = ref(true);
+  const budgetReminder = ref(true);
+  const exchangeRates = ref<ExchangeRateItem[]>(
+    initialExchangeRates.map((item) => ({ ...item }))
+  );
+
+  function getRateToCny(code: CurrencyCode) {
+    return exchangeRates.value.find((r) => r.code === code)?.rateToCny ?? 1;
+  }
+
+  function convertAmount(amount: number, from: CurrencyCode, to: CurrencyCode) {
+    if (!Number.isFinite(amount)) return 0;
+    if (from === to) return Number(amount.toFixed(4));
+    const fromRate = getRateToCny(from);
+    const toRate = getRateToCny(to);
+    if (toRate <= 0) return 0;
+    return Number(((amount * fromRate) / toRate).toFixed(4));
+  }
+
+  function formatCurrency(amount: number, code: CurrencyCode = baseCurrency.value) {
+    return new Intl.NumberFormat("zh-CN", {
+      style: "currency",
+      currency: code,
+      maximumFractionDigits: code === "JPY" ? 0 : 2,
+    }).format(amount);
+  }
+
+  const accounts = ref<AssetAccount[]>([
+    ...assetsData.map((item, idx) => ({
       id: `acc-${idx + 1}`,
       ...item,
-    }))
+      category: "资金账户" as const,
+      currency: "CNY" as CurrencyCode,
+    })),
+    {
+      id: "acc-topup-1",
+      name: "盒马储值卡",
+      remark: "商超生鲜储值余额",
+      path: "#icon-canyin",
+      type: "充值账户",
+      category: "充值账户",
+      balance: 680,
+      currency: "CNY",
+    },
+    {
+      id: "acc-topup-2",
+      name: "城市交通卡",
+      remark: "地铁公交 NFC 钱包",
+      path: "#icon-chuzuche",
+      type: "充值账户",
+      category: "充值账户",
+      balance: 215,
+      currency: "CNY",
+    },
+    {
+      id: "acc-invest-1",
+      name: "招商朝朝宝",
+      remark: "活期稳健现金理财",
+      path: "#icon-chongqianbao",
+      type: "理财账户",
+      category: "理财账户",
+      balance: 38500,
+      currency: "CNY",
+    },
+    {
+      id: "acc-invest-2",
+      name: "货币基金账户",
+      remark: "低波动定期申赎理财",
+      path: "#icon-duizhangdan",
+      type: "理财账户",
+      category: "理财账户",
+      balance: 15200,
+      currency: "CNY",
+    },
+  ]);
+  const debtAccounts = ref<DebtAccount[]>([
+    {
+      id: "debt-1",
+      name: "招商银行信用卡",
+      remark: "信用卡 6803",
+      path: "#icon-zhaoshangyinhang",
+      category: "信用账户",
+      balance: 2480,
+      currency: "CNY",
+    },
+    {
+      id: "debt-2",
+      name: "中信银行信用卡",
+      remark: "信用卡 8819",
+      path: "#icon-zhongxinyinhang",
+      category: "信用账户",
+      balance: 0,
+      currency: "CNY",
+    },
+    {
+      id: "debt-3",
+      name: "工商银行房贷专户",
+      remark: "按揭专户",
+      path: "#icon-gongshangyinhang",
+      category: "信用账户",
+      balance: 0,
+      currency: "CNY",
+    },
+  ]);
+  const creditDebt = computed(() =>
+    Number(
+      debtAccounts.value
+        .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), 0)
+        .toFixed(2)
+    )
   );
-  const creditDebt = ref(2480);
   const monthlyBudget = ref(8000);
+  const bookList = ref<BookMeta[]>([
+    { id: "book-1", name: "默认账本", description: "个人日常收支与全资产主力账本", currency: "CNY" },
+    { id: "book-2", name: "旅行基金", description: "交通住宿、门票餐饮与汇率换算专项", currency: "JPY" },
+    { id: "book-3", name: "宠物专项", description: "主粮零食、猫砂用品与医疗护理记录", currency: "CNY" },
+  ]);
   const currentBook = ref("默认账本");
-  const books = ["默认账本", "旅行基金", "宠物专项"];
+  const books = computed(() => bookList.value.map((b) => b.name));
+  const currentBookMeta = computed(
+    () => bookList.value.find((b) => b.name === currentBook.value) || bookList.value[0]
+  );
+
+  const categoryByBook = ref<Record<string, CategoryMeta[]>>({
+    默认账本: cloneCategoryList(categoryMetaList),
+    旅行基金: cloneCategoryList(travelCategories),
+    宠物专项: cloneCategoryList(petCategories),
+  });
+
+  function getCategoriesForBook(bookName: string): CategoryMeta[] {
+    if (!categoryByBook.value[bookName]) {
+      categoryByBook.value[bookName] = cloneCategoryList(categoryMetaList);
+    }
+    return categoryByBook.value[bookName];
+  }
+
+  const currentCategories = computed(() => getCategoriesForBook(currentBook.value));
 
   const searchQuery = ref("");
   const selectedDate = ref<string | null>(null);
+  const calendarMode = ref<"month" | "year">("month");
+  const calendarYear = ref(2026);
+  const calendarMonth = ref(11);
+  const selectedYearMonth = ref<string | null>(null);
   const recordModalOpen = ref(false);
   const recordPreset = ref<Partial<LedgerTransaction> | null>(null);
   const sidebarCollapsed = ref(false);
 
   const transactions = ref<LedgerTransaction[]>([...initialTransactions]);
   const reminders = ref<LedgerReminder[]>([...initialReminders]);
+  const tags = ref<LedgerTag[]>(initialTags.map((t) => ({ ...t })));
+
+  const activeMonthPrefix = computed(
+    () => `${calendarYear.value}-${String(calendarMonth.value).padStart(2, "0")}`
+  );
+
+  const activePeriodPrefix = computed(() => {
+    if (calendarMode.value === "year") {
+      return selectedYearMonth.value || String(calendarYear.value);
+    }
+    return activeMonthPrefix.value;
+  });
+
+  const activePeriodLabel = computed(() => {
+    if (calendarMode.value === "year") {
+      if (selectedYearMonth.value) {
+        const [y, m] = selectedYearMonth.value.split("-").map(Number);
+        return `${y} 年 ${m} 月`;
+      }
+      return `${calendarYear.value} 年全年`;
+    }
+    return `${calendarYear.value} 年 ${calendarMonth.value} 月`;
+  });
+
+  const isAnnualOverview = computed(
+    () => calendarMode.value === "year" && !selectedYearMonth.value
+  );
 
   const totalAssets = computed(() =>
-    accounts.value.reduce((sum, item) => sum + item.balance, 0)
+    Number(
+      accounts.value
+        .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), 0)
+        .toFixed(2)
+    )
   );
-  const netWorth = computed(() => totalAssets.value - creditDebt.value);
+  const netWorth = computed(() => Number((totalAssets.value - creditDebt.value).toFixed(2)));
 
   const monthlyExpense = computed(() =>
     transactions.value
@@ -334,6 +1092,48 @@ export const useLedgerStore = defineStore("ledger", () => {
     );
   });
 
+  /** 跟随首页收支日历当前激活周期（支持月视图/年视图）动态汇总 */
+  const activePeriodExpense = computed(() =>
+    Number(
+      transactions.value
+        .filter((t) => t.type === 0 && t.date.startsWith(activePeriodPrefix.value))
+        .reduce((sum, t) => sum + t.amount, 0)
+        .toFixed(2)
+    )
+  );
+
+  const activePeriodIncome = computed(() =>
+    Number(
+      transactions.value
+        .filter((t) => t.type === 1 && t.date.startsWith(activePeriodPrefix.value))
+        .reduce((sum, t) => sum + t.amount, 0)
+        .toFixed(2)
+    )
+  );
+
+  const activePeriodBudget = computed(() =>
+    isAnnualOverview.value ? monthlyBudget.value * 12 : monthlyBudget.value
+  );
+
+  const activeRemainingBudget = computed(() =>
+    Math.max(0, activePeriodBudget.value - activePeriodExpense.value)
+  );
+
+  const activeBudgetUsedPercent = computed(() => {
+    if (activePeriodBudget.value <= 0) return 0;
+    return Math.min(100, Math.round((activePeriodExpense.value / activePeriodBudget.value) * 100));
+  });
+
+  const activeSavingsRate = computed(() => {
+    if (activePeriodIncome.value <= 0) return 0;
+    return Math.max(
+      0,
+      Math.round(
+        ((activePeriodIncome.value - activePeriodExpense.value) / activePeriodIncome.value) * 100
+      )
+    );
+  });
+
   const categoryBreakdown = computed(() => {
     const map = new Map<string, number>();
     for (const tx of transactions.value) {
@@ -345,36 +1145,179 @@ export const useLedgerStore = defineStore("ledger", () => {
       .sort((a, b) => b.value - a.value);
   });
 
-  const dailyCashflowSeries = computed(() => {
+  const activeCategoryBreakdown = computed(() => {
+    const prefix = activePeriodPrefix.value;
+    const map = new Map<string, number>();
+    for (const tx of transactions.value) {
+      if (tx.type !== 0 || !tx.date.startsWith(prefix)) continue;
+      map.set(tx.category, (map.get(tx.category) || 0) + tx.amount);
+    }
+    return Array.from(map.entries())
+      .map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }))
+      .sort((a, b) => b.value - a.value);
+  });
+
+  /** 一级分类 + 二级分类明细汇总（支持支出与收入，可选限定账本列表与时间前缀） */
+  function getCategoryHierarchy(
+    targetType: 0 | 1,
+    bookNames?: string[],
+    datePrefix = "2026-11"
+  ) {
+    const allowedBooks = bookNames ? new Set(bookNames) : null;
+    const parentMap = new Map<
+      string,
+      { name: string; value: number; children: Map<string, number> }
+    >();
+
+    for (const tx of transactions.value) {
+      if (tx.type !== targetType) continue;
+      if (datePrefix && !tx.date.startsWith(datePrefix)) continue;
+      if (allowedBooks && !allowedBooks.has(tx.book || "默认账本")) continue;
+      let parent = parentMap.get(tx.category);
+      if (!parent) {
+        parent = { name: tx.category, value: 0, children: new Map() };
+        parentMap.set(tx.category, parent);
+      }
+      parent.value += tx.amount;
+      const subName = tx.subCategory || "其他";
+      parent.children.set(subName, (parent.children.get(subName) || 0) + tx.amount);
+    }
+
+    return Array.from(parentMap.values())
+      .map((item) => ({
+        name: item.name,
+        value: Number(item.value.toFixed(2)),
+        subCategories: Array.from(item.children.entries())
+          .map(([subName, subVal]) => ({
+            name: subName,
+            parent: item.name,
+            value: Number(subVal.toFixed(2)),
+          }))
+          .sort((a, b) => b.value - a.value),
+      }))
+      .sort((a, b) => b.value - a.value);
+  }
+
+  function buildDailySeriesForMonth(year: number, month: number) {
+    const monthPrefix = `${year}-${String(month).padStart(2, "0")}`;
     const days: { date: string; day: string; expense: number; income: number }[] = [];
     const expenseMap = new Map<string, number>();
     const incomeMap = new Map<string, number>();
     for (const tx of transactions.value) {
-      if (!tx.date.startsWith("2026-11")) continue;
+      if (!tx.date.startsWith(monthPrefix)) continue;
       if (tx.type === 0) {
         expenseMap.set(tx.date, (expenseMap.get(tx.date) || 0) + tx.amount);
       } else if (tx.type === 1) {
         incomeMap.set(tx.date, (incomeMap.get(tx.date) || 0) + tx.amount);
       }
     }
+    const isDemoCurrentMonth = year === 2026 && month === 11;
     const expenseBaseline: Record<number, number> = {
-      1: 95, 3: 142, 5: 79, 6: 168, 7: 230, 9: 64, 11: 118, 12: 265, 13: 88,
-      14: 190, 16: 112, 17: 74, 19: 156, 21: 215, 23: 92, 27: 145,
+      1: 95, 3: 142, 5: 79, 7: 230, 9: 64, 11: 118, 12: 265,
+      14: 190, 17: 74, 19: 156,
     };
-    for (let d = 1; d <= 29; d++) {
+    const daysInMonth = isDemoCurrentMonth ? 29 : new Date(year, month, 0).getDate();
+    for (let d = 1; d <= daysInMonth; d++) {
       const dd = String(d).padStart(2, "0");
-      const dateStr = `2026-11-${dd}`;
+      const dateStr = `${monthPrefix}-${dd}`;
       const actualExpense = expenseMap.get(dateStr) || 0;
       const actualIncome = incomeMap.get(dateStr) || 0;
       days.push({
         date: dateStr,
         day: `${d}日`,
-        expense: actualExpense > 0 ? Number(actualExpense.toFixed(2)) : (expenseBaseline[d] || 48),
+        expense:
+          actualExpense > 0
+            ? Number(actualExpense.toFixed(2))
+            : isDemoCurrentMonth
+              ? expenseBaseline[d] || 48
+              : 0,
         income: Number(actualIncome.toFixed(2)),
       });
     }
     return days;
+  }
+
+  function buildMonthlySeriesForYear(year: number) {
+    const yearPrefix = String(year);
+    const expenseMap = new Map<string, number>();
+    const incomeMap = new Map<string, number>();
+    for (const tx of transactions.value) {
+      if (!tx.date.startsWith(yearPrefix)) continue;
+      const ym = tx.date.slice(0, 7);
+      if (tx.type === 0) {
+        expenseMap.set(ym, (expenseMap.get(ym) || 0) + tx.amount);
+      } else if (tx.type === 1) {
+        incomeMap.set(ym, (incomeMap.get(ym) || 0) + tx.amount);
+      }
+    }
+    return Array.from({ length: 12 }, (_, idx) => {
+      const m = idx + 1;
+      const ym = `${year}-${String(m).padStart(2, "0")}`;
+      return {
+        date: ym,
+        day: `${m}月`,
+        expense: Number((expenseMap.get(ym) || 0).toFixed(2)),
+        income: Number((incomeMap.get(ym) || 0).toFixed(2)),
+      };
+    });
+  }
+
+  const dailyCashflowSeries = computed(() => buildDailySeriesForMonth(2026, 11));
+
+  const activeCashflowSeries = computed(() => {
+    if (calendarMode.value === "year") {
+      if (selectedYearMonth.value) {
+        const [y, m] = selectedYearMonth.value.split("-").map(Number);
+        return buildDailySeriesForMonth(y, m);
+      }
+      return buildMonthlySeriesForYear(calendarYear.value);
+    }
+    return buildDailySeriesForMonth(calendarYear.value, calendarMonth.value);
   });
+
+  function setCalendarMode(mode: "month" | "year") {
+    if (calendarMode.value === mode) return;
+    calendarMode.value = mode;
+    selectedDate.value = null;
+    if (mode === "month" && selectedYearMonth.value) {
+      const [y, m] = selectedYearMonth.value.split("-").map(Number);
+      calendarYear.value = y;
+      calendarMonth.value = m;
+    }
+    selectedYearMonth.value = null;
+  }
+
+  function setCalendarMonth(year: number, month: number) {
+    calendarYear.value = year;
+    calendarMonth.value = month;
+    selectedYearMonth.value = null;
+    if (selectedDate.value && !selectedDate.value.startsWith(`${year}-${String(month).padStart(2, "0")}`)) {
+      selectedDate.value = null;
+    }
+  }
+
+  function shiftCalendarPeriod(delta: number) {
+    if (calendarMode.value === "year") {
+      calendarYear.value += delta;
+      selectedYearMonth.value = null;
+      selectedDate.value = null;
+      return;
+    }
+    const next = new Date(calendarYear.value, calendarMonth.value - 1 + delta, 1);
+    setCalendarMonth(next.getFullYear(), next.getMonth() + 1);
+  }
+
+  function toggleSelectedYearMonth(ym: string) {
+    selectedDate.value = null;
+    selectedYearMonth.value = selectedYearMonth.value === ym ? null : ym;
+  }
+
+  function resetCalendarToToday() {
+    calendarYear.value = 2026;
+    calendarMonth.value = 11;
+    selectedDate.value = null;
+    selectedYearMonth.value = null;
+  }
 
   function openRecordModal(preset?: Partial<LedgerTransaction>) {
     recordPreset.value = preset || null;
@@ -389,16 +1332,35 @@ export const useLedgerStore = defineStore("ledger", () => {
   function addTransaction(payload: Omit<LedgerTransaction, "id">) {
     const newTx: LedgerTransaction = {
       ...payload,
+      book: payload.book || currentBook.value,
       id: `tx-${Date.now()}`,
     };
     transactions.value.unshift(newTx);
 
+    const txCurrency = payload.currency || baseCurrency.value;
     const targetAccount = accounts.value.find((a) => a.name === payload.account);
     if (targetAccount) {
-      if (payload.type === 0 || payload.type === 3) {
-        targetAccount.balance = Number((targetAccount.balance - payload.amount).toFixed(2));
+      const deltaInAccCurrency = convertAmount(payload.amount, txCurrency, targetAccount.currency);
+      if (payload.type === 0 || payload.type === 3 || payload.type === 2) {
+        targetAccount.balance = Number((targetAccount.balance - deltaInAccCurrency).toFixed(2));
       } else if (payload.type === 1) {
-        targetAccount.balance = Number((targetAccount.balance + payload.amount).toFixed(2));
+        targetAccount.balance = Number((targetAccount.balance + deltaInAccCurrency).toFixed(2));
+      }
+    }
+
+    if (payload.type === 2 && payload.toAccount) {
+      const destAccount = accounts.value.find((a) => a.name === payload.toAccount);
+      if (destAccount) {
+        const deltaInDest = convertAmount(payload.amount, txCurrency, destAccount.currency);
+        destAccount.balance = Number((destAccount.balance + deltaInDest).toFixed(2));
+      }
+    }
+
+    if (payload.type === 3 && payload.debtAccount) {
+      const destDebt = debtAccounts.value.find((d) => d.name === payload.debtAccount);
+      if (destDebt) {
+        const deltaInDebt = convertAmount(payload.amount, txCurrency, destDebt.currency);
+        destDebt.balance = Math.max(0, Number((destDebt.balance - deltaInDebt).toFixed(2)));
       }
     }
   }
@@ -414,14 +1376,454 @@ export const useLedgerStore = defineStore("ledger", () => {
     selectedDate.value = selectedDate.value === dateStr ? null : dateStr;
   }
 
+  /* ── 账本管理 ── */
+  function createBook(payload: { name: string; description?: string; currency?: CurrencyCode }) {
+    const cleanName = payload.name.trim();
+    if (!cleanName || bookList.value.some((b) => b.name === cleanName)) return false;
+    bookList.value.push({
+      id: `book-${Date.now()}`,
+      name: cleanName,
+      description: payload.description?.trim() || "自定义独立账本空间",
+      currency: payload.currency || baseCurrency.value,
+    });
+    categoryByBook.value[cleanName] = cloneCategoryList(categoryMetaList);
+    return true;
+  }
+
+  function updateBook(
+    oldName: string,
+    payload: { name: string; description?: string; currency?: CurrencyCode }
+  ) {
+    const target = bookList.value.find((b) => b.name === oldName);
+    if (!target) return false;
+    const cleanName = payload.name.trim();
+    if (!cleanName) return false;
+    if (cleanName !== oldName && bookList.value.some((b) => b.name === cleanName)) {
+      return false;
+    }
+
+    if (cleanName !== oldName) {
+      categoryByBook.value[cleanName] = getCategoriesForBook(oldName);
+      delete categoryByBook.value[oldName];
+      for (const tx of transactions.value) {
+        if ((tx.book || "默认账本") === oldName) {
+          tx.book = cleanName;
+        }
+      }
+      if (currentBook.value === oldName) {
+        currentBook.value = cleanName;
+      }
+    }
+    target.name = cleanName;
+    if (payload.description !== undefined) {
+      target.description = payload.description.trim() || "个人独立账本空间";
+    }
+    if (payload.currency) {
+      target.currency = payload.currency;
+    }
+    return true;
+  }
+
+  function deleteBook(name: string) {
+    if (bookList.value.length <= 1) return false;
+    const idx = bookList.value.findIndex((b) => b.name === name);
+    if (idx === -1) return false;
+    bookList.value.splice(idx, 1);
+    delete categoryByBook.value[name];
+    if (currentBook.value === name) {
+      currentBook.value = bookList.value[0].name;
+    }
+    return true;
+  }
+
+  /* ── 分账本一二级分类管理 ── */
+  function addCategory(
+    bookName: string,
+    payload: { name: string; icon: string; type: 0 | 1; subCategories?: SubCategoryMeta[] }
+  ) {
+    const cleanName = payload.name.trim();
+    if (!cleanName) return false;
+    const list = getCategoriesForBook(bookName);
+    if (list.some((c) => c.type === payload.type && c.name === cleanName)) return false;
+
+    const icon = payload.icon || "#icon-duizhangdan";
+    const cleanSubs = (payload.subCategories || [])
+      .map((s) => ({ name: s.name.trim(), icon: s.icon || icon }))
+      .filter((s, idx, arr) => Boolean(s.name) && arr.findIndex((x) => x.name === s.name) === idx);
+    list.push({
+      name: cleanName,
+      icon,
+      type: payload.type,
+      subCategories: cleanSubs.length ? cleanSubs : [{ name: `默认${cleanName}`, icon }],
+    });
+    return true;
+  }
+
+  function updateCategory(
+    bookName: string,
+    type: 0 | 1,
+    oldName: string,
+    payload: { name: string; icon?: string }
+  ) {
+    const cleanName = payload.name.trim();
+    if (!cleanName) return false;
+    const list = getCategoriesForBook(bookName);
+    const target = list.find((c) => c.type === type && c.name === oldName);
+    if (!target) return false;
+    if (cleanName !== oldName && list.some((c) => c.type === type && c.name === cleanName)) {
+      return false;
+    }
+
+    target.name = cleanName;
+    if (payload.icon) target.icon = payload.icon;
+
+    if (bookName === currentBook.value && (cleanName !== oldName || payload.icon)) {
+      for (const tx of transactions.value) {
+        if (tx.type === type && tx.category === oldName) {
+          tx.category = cleanName;
+          if (payload.icon) tx.icon = payload.icon;
+        }
+      }
+    }
+    return true;
+  }
+
+  function deleteCategory(bookName: string, type: 0 | 1, categoryName: string) {
+    const list = getCategoriesForBook(bookName);
+    const sameTypeCount = list.filter((c) => c.type === type).length;
+    if (sameTypeCount <= 1) return false;
+    const idx = list.findIndex((c) => c.type === type && c.name === categoryName);
+    if (idx === -1) return false;
+    list.splice(idx, 1);
+    return true;
+  }
+
+  function addSubCategory(
+    bookName: string,
+    type: 0 | 1,
+    parentName: string,
+    payload: { name: string; icon?: string }
+  ) {
+    const cleanSub = payload.name.trim();
+    if (!cleanSub) return false;
+    const parent = getCategoriesForBook(bookName).find(
+      (c) => c.type === type && c.name === parentName
+    );
+    if (!parent || parent.subCategories.some((s) => s.name === cleanSub)) return false;
+    parent.subCategories.push({
+      name: cleanSub,
+      icon: payload.icon || parent.icon,
+    });
+    return true;
+  }
+
+  function updateSubCategory(
+    bookName: string,
+    type: 0 | 1,
+    parentName: string,
+    oldSub: string,
+    payload: { name: string; icon?: string }
+  ) {
+    const cleanSub = payload.name.trim();
+    if (!cleanSub) return false;
+    const parent = getCategoriesForBook(bookName).find(
+      (c) => c.type === type && c.name === parentName
+    );
+    if (!parent) return false;
+    const target = parent.subCategories.find((s) => s.name === oldSub);
+    if (!target) return false;
+    if (cleanSub !== oldSub && parent.subCategories.some((s) => s.name === cleanSub)) return false;
+    target.name = cleanSub;
+    if (payload.icon) target.icon = payload.icon;
+
+    if (bookName === currentBook.value && (cleanSub !== oldSub || payload.icon)) {
+      for (const tx of transactions.value) {
+        if (tx.type === type && tx.category === parentName && tx.subCategory === oldSub) {
+          tx.subCategory = cleanSub;
+          if (payload.icon) tx.icon = payload.icon;
+        }
+      }
+    }
+    return true;
+  }
+
+  function deleteSubCategory(bookName: string, type: 0 | 1, parentName: string, subName: string) {
+    const parent = getCategoriesForBook(bookName).find(
+      (c) => c.type === type && c.name === parentName
+    );
+    if (!parent || parent.subCategories.length <= 1) return false;
+    const idx = parent.subCategories.findIndex((s) => s.name === subName);
+    if (idx === -1) return false;
+    parent.subCategories.splice(idx, 1);
+    return true;
+  }
+
+  /* ── 汇率管理 ── */
+  function formatRateTimestamp() {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(
+      now.getHours()
+    )}:${pad(now.getMinutes())}`;
+  }
+
+  function updateExchangeRate(code: CurrencyCode, rateToCny: number) {
+    if (code === "CNY" || !Number.isFinite(rateToCny) || rateToCny <= 0) return false;
+    const target = exchangeRates.value.find((item) => item.code === code);
+    if (!target) return false;
+    target.rateToCny = Number(rateToCny.toFixed(4));
+    target.source = "手动校准";
+    target.updatedAt = formatRateTimestamp();
+    return true;
+  }
+
+  function resetExchangeRates() {
+    exchangeRates.value = initialExchangeRates.map((item) => ({ ...item }));
+  }
+
+  /* ── 账户管理与账户主货币设置 ── */
+  function getAccountCurrency(accountName: string): CurrencyCode {
+    const asset = accounts.value.find((a) => a.name === accountName);
+    if (asset) return asset.currency;
+    const debt = debtAccounts.value.find((d) => d.name === accountName);
+    if (debt) return debt.currency;
+    return baseCurrency.value;
+  }
+
+  function updateAccountCurrency(
+    group: "asset" | "debt",
+    id: string,
+    currency: CurrencyCode
+  ) {
+    if (group === "asset") {
+      const target = accounts.value.find((a) => a.id === id);
+      if (!target) return false;
+      target.currency = currency;
+      return true;
+    }
+    const debt = debtAccounts.value.find((d) => d.id === id);
+    if (!debt) return false;
+    debt.currency = currency;
+    return true;
+  }
+
+  function updateAccountMeta(
+    group: "asset" | "debt",
+    id: string,
+    payload: {
+      name: string;
+      remark?: string;
+      currency: CurrencyCode;
+      path?: string;
+      type?: AssetAccount["type"];
+      category?: AssetAccount["category"];
+    }
+  ) {
+    const cleanName = payload.name.trim();
+    if (!cleanName) return false;
+    const list: Array<AssetAccount | DebtAccount> =
+      group === "asset" ? accounts.value : debtAccounts.value;
+    const target = list.find((item) => item.id === id);
+    if (!target) return false;
+    if (list.some((item) => item.id !== id && item.name === cleanName)) return false;
+
+    const oldName = target.name;
+    target.name = cleanName;
+    if (payload.remark !== undefined) {
+      target.remark = payload.remark.trim() || target.remark;
+    }
+    target.currency = payload.currency;
+    if (payload.path) {
+      target.path = payload.path;
+    }
+    if (group === "asset" && "type" in target) {
+      if (payload.category) target.category = payload.category;
+      if (payload.type) target.type = payload.type;
+    }
+
+    if (cleanName !== oldName) {
+      for (const tx of transactions.value) {
+        if (tx.account === oldName) tx.account = cleanName;
+        if (tx.toAccount === oldName) tx.toAccount = cleanName;
+        if (tx.debtAccount === oldName) tx.debtAccount = cleanName;
+      }
+    }
+    return true;
+  }
+
+  function createAccount(payload: {
+    group: "asset" | "debt";
+    category?: AccountCategory;
+    name: string;
+    remark?: string;
+    type?: AssetAccount["type"];
+    path?: string;
+    currency: CurrencyCode;
+    balance?: number;
+  }) {
+    const cleanName = payload.name.trim();
+    if (!cleanName) return false;
+    const list: Array<AssetAccount | DebtAccount> =
+      payload.group === "asset" ? accounts.value : debtAccounts.value;
+    if (list.some((item) => item.name === cleanName)) return false;
+
+    const safeBalance = Number.isFinite(payload.balance)
+      ? Math.max(0, Number((payload.balance || 0).toFixed(2)))
+      : 0;
+
+    if (payload.group === "asset") {
+      const cat: AssetAccount["category"] =
+        payload.category === "充值账户" || payload.category === "理财账户"
+          ? payload.category
+          : "资金账户";
+      const resolvedType: AssetAccount["type"] =
+        cat === "充值账户" ? "充值账户" : cat === "理财账户" ? "理财账户" : payload.type || "储蓄卡";
+      accounts.value.push({
+        id: `acc-${Date.now()}`,
+        name: cleanName,
+        remark: payload.remark?.trim() || `${payload.currency} ${cat}`,
+        type: resolvedType,
+        category: cat,
+        path: payload.path || "#icon-chongqianbao",
+        balance: safeBalance,
+        currency: payload.currency,
+      });
+    } else {
+      debtAccounts.value.push({
+        id: `debt-${Date.now()}`,
+        name: cleanName,
+        remark: payload.remark?.trim() || `${payload.currency} 信用账户`,
+        category: "信用账户",
+        path: payload.path || "#icon-duizhangdan",
+        balance: safeBalance,
+        currency: payload.currency,
+      });
+    }
+    return true;
+  }
+
+  /* ── 跨账本全局标签管理与统计 ── */
+  function addTag(payload: { name: string; color?: string; description?: string }) {
+    const cleanName = payload.name.trim();
+    if (!cleanName || tags.value.some((t) => t.name === cleanName)) return false;
+    tags.value.push({
+      id: `tag-${Date.now()}`,
+      name: cleanName,
+      color: payload.color || tagColorPresets[0].color,
+      description: payload.description?.trim() || "跨所有账本通用标签",
+    });
+    return true;
+  }
+
+  function updateTag(
+    id: string,
+    payload: { name: string; color?: string; description?: string }
+  ) {
+    const target = tags.value.find((t) => t.id === id);
+    if (!target) return false;
+    const cleanName = payload.name.trim();
+    if (!cleanName) return false;
+    if (tags.value.some((t) => t.id !== id && t.name === cleanName)) return false;
+
+    const oldName = target.name;
+    target.name = cleanName;
+    if (payload.color) target.color = payload.color;
+    if (payload.description !== undefined) {
+      target.description = payload.description.trim() || "跨所有账本通用标签";
+    }
+
+    if (cleanName !== oldName) {
+      for (const tx of transactions.value) {
+        if (tx.tags?.includes(oldName)) {
+          tx.tags = tx.tags.map((name) => (name === oldName ? cleanName : name));
+        }
+      }
+    }
+    return true;
+  }
+
+  function deleteTag(id: string) {
+    const idx = tags.value.findIndex((t) => t.id === id);
+    if (idx === -1) return false;
+    const removedName = tags.value[idx].name;
+    tags.value.splice(idx, 1);
+    for (const tx of transactions.value) {
+      if (tx.tags?.includes(removedName)) {
+        tx.tags = tx.tags.filter((name) => name !== removedName);
+      }
+    }
+    return true;
+  }
+
+  function getTagUsageCount(tagName: string) {
+    return transactions.value.filter((tx) => tx.tags?.includes(tagName)).length;
+  }
+
+  function getTagStats(
+    targetType: 0 | 1,
+    bookNames?: string[],
+    datePrefix = "2026-11"
+  ) {
+    const allowedBooks = bookNames ? new Set(bookNames) : null;
+    const tagMap = new Map<string, { amount: number; count: number }>();
+
+    for (const tx of transactions.value) {
+      if (tx.type !== targetType || !tx.tags?.length) continue;
+      if (datePrefix && !tx.date.startsWith(datePrefix)) continue;
+      if (allowedBooks && !allowedBooks.has(tx.book || "默认账本")) continue;
+      for (const tagName of tx.tags) {
+        const cur = tagMap.get(tagName) || { amount: 0, count: 0 };
+        cur.amount += tx.amount;
+        cur.count += 1;
+        tagMap.set(tagName, cur);
+      }
+    }
+
+    const totalTaggedAmount = Array.from(tagMap.values()).reduce((s, v) => s + v.amount, 0) || 1;
+    const metaMap = new Map(tags.value.map((t) => [t.name, t]));
+
+    return Array.from(tagMap.entries())
+      .map(([name, info]) => {
+        const meta = metaMap.get(name);
+        return {
+          name,
+          color: meta?.color || MONEY_COLORS.transfer,
+          amount: Number(info.amount.toFixed(2)),
+          count: info.count,
+          share: (info.amount / totalTaggedAmount) * 100,
+        };
+      })
+      .sort((a, b) => b.amount - a.amount);
+  }
+
   return {
     accounts,
+    debtAccounts,
     creditDebt,
     monthlyBudget,
+    bookList,
     currentBook,
     books,
+    currentBookMeta,
+    categoryByBook,
+    currentCategories,
+    getCategoriesForBook,
+    baseCurrency,
+    weekStart,
+    billReminder,
+    budgetReminder,
+    exchangeRates,
+    tags,
     searchQuery,
     selectedDate,
+    calendarMode,
+    calendarYear,
+    calendarMonth,
+    selectedYearMonth,
+    activeMonthPrefix,
+    activePeriodPrefix,
+    activePeriodLabel,
+    isAnnualOverview,
     recordModalOpen,
     recordPreset,
     sidebarCollapsed,
@@ -434,12 +1836,49 @@ export const useLedgerStore = defineStore("ledger", () => {
     remainingBudget,
     budgetUsedPercent,
     savingsRate,
+    activePeriodExpense,
+    activePeriodIncome,
+    activePeriodBudget,
+    activeRemainingBudget,
+    activeBudgetUsedPercent,
+    activeSavingsRate,
     categoryBreakdown,
+    activeCategoryBreakdown,
+    getCategoryHierarchy,
     dailyCashflowSeries,
+    activeCashflowSeries,
+    setCalendarMode,
+    setCalendarMonth,
+    shiftCalendarPeriod,
+    toggleSelectedYearMonth,
+    resetCalendarToToday,
     openRecordModal,
     closeRecordModal,
     addTransaction,
     toggleReminderPaid,
     toggleSelectedDate,
+    createBook,
+    updateBook,
+    deleteBook,
+    addCategory,
+    updateCategory,
+    deleteCategory,
+    addSubCategory,
+    updateSubCategory,
+    deleteSubCategory,
+    updateExchangeRate,
+    resetExchangeRates,
+    getRateToCny,
+    convertAmount,
+    formatCurrency,
+    getAccountCurrency,
+    updateAccountCurrency,
+    updateAccountMeta,
+    createAccount,
+    addTag,
+    updateTag,
+    deleteTag,
+    getTagUsageCount,
+    getTagStats,
   };
 });

@@ -25,6 +25,14 @@ import 'v-calendar/style.css';
 import './assets/icon/walletIcon/iconfont.js'
 //引入阿里项目-图标
 import './assets/icon/itemIcon/iconfont.js'
+//挂载扩展账户与分类SVG图标库与全局四色令牌
+import { applyMoneyColorCssVars } from './styles/moneyColors'
+import { ensureAccountSpriteMounted } from './components/wallet/accountIcons'
+import { ensureCategorySpriteMounted } from './components/wallet/categoryIcons'
+
+applyMoneyColorCssVars()
+ensureAccountSpriteMounted()
+ensureCategorySpriteMounted()
 
 const pinia = createPinia()
 //全局注册

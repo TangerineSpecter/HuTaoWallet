@@ -23,6 +23,7 @@ import {
   CalendarThree,
   ChartPie,
   SettingTwo,
+  Info,
 } from "@icon-park/vue-next";
 import { menuList } from "./menuData";
 
@@ -36,14 +37,15 @@ const iconMap: Record<string, Component> = {
   period: CalendarThree,
   pieChart: ChartPie,
   setting: SettingTwo,
+  about: Info,
 };
 </script>
 
 <style scoped lang="scss">
 .mobile-nav {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
 }
 
 .mobile-nav__item {

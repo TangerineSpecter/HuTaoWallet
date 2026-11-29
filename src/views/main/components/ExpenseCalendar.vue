@@ -3,51 +3,136 @@
     <div class="cal-head">
       <div class="cal-head__left">
         <h2>收支日历</h2>
+        <div class="cal-mode-seg" role="tablist" aria-label="切换日历视图">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="ledger.calendarMode === 'month'"
+            :class="{ 'is-active': ledger.calendarMode === 'month' }"
+            @click="ledger.setCalendarMode('month')"
+          >
+            月
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="ledger.calendarMode === 'year'"
+            :class="{ 'is-active': ledger.calendarMode === 'year' }"
+            @click="ledger.setCalendarMode('year')"
+          >
+            年
+          </button>
+        </div>
         <button
-          v-if="!isCurrentMonth || ledger.selectedDate"
+          v-if="showResetBtn"
           type="button"
           class="today-btn"
-          @click="resetToToday"
+          @click="ledger.resetCalendarToToday()"
         >
-          回到本月
+          {{ ledger.calendarMode === "year" ? "回当年" : "回本月" }}
         </button>
       </div>
 
       <div class="cal-nav">
-        <button type="button" class="cal-nav__btn" aria-label="上个月" @click="shiftMonth(-1)">
+        <button
+          type="button"
+          class="cal-nav__btn"
+          :aria-label="ledger.calendarMode === 'year' ? '上一年' : '上个月'"
+          @click="ledger.shiftCalendarPeriod(-1)"
+        >
           <Left theme="outline" size="13" :stroke-width="3.2" />
         </button>
-        <span class="cal-nav__label tnum">{{ viewYear }} 年 {{ viewMonth }} 月</span>
-        <button type="button" class="cal-nav__btn" aria-label="下个月" @click="shiftMonth(1)">
+        <span class="cal-nav__label tnum">
+          {{
+            ledger.calendarMode === "year"
+              ? `${ledger.calendarYear} 年`
+              : `${ledger.calendarYear} 年 ${ledger.calendarMonth} 月`
+          }}
+        </span>
+        <button
+          type="button"
+          class="cal-nav__btn"
+          :aria-label="ledger.calendarMode === 'year' ? '下一年' : '下个月'"
+          @click="ledger.shiftCalendarPeriod(1)"
+        >
           <Right theme="outline" size="13" :stroke-width="3.2" />
         </button>
       </div>
     </div>
 
-    <div class="cal-weekdays" aria-hidden="true">
-      <span v-for="w in weekdays" :key="w">{{ w }}</span>
-    </div>
+    <!-- 月日历（按天网格） -->
+    <template v-if="ledger.calendarMode === 'month'">
+      <div class="cal-weekdays" aria-hidden="true">
+        <span v-for="w in weekdays" :key="w">{{ w }}</span>
+      </div>
 
-    <div class="cal-grid" role="grid" aria-label="当月收支日期网格">
+      <div class="cal-grid" role="grid" aria-label="当月收支日期网格">
+        <button
+          v-for="cell in calendarCells"
+          :key="cell.dateStr"
+          type="button"
+          class="cal-cell tnum"
+          :class="{
+            'is-outside': !cell.inMonth,
+            'is-today': cell.isToday,
+            'is-selected': ledger.selectedDate === cell.dateStr,
+          }"
+          :aria-label="cell.label"
+          :aria-pressed="ledger.selectedDate === cell.dateStr"
+          :title="cell.label"
+          @click="selectDay(cell.dateStr, cell.inMonth)"
+        >
+          <span class="cal-cell__num">{{ cell.day }}</span>
+          <span
+            v-if="cell.expense > 0 || cell.income > 0"
+            class="cal-cell__amounts"
+            aria-hidden="true"
+          >
+            <span v-if="cell.expense > 0" class="cal-amount cal-amount--expense">
+              <span class="cal-amount__regular">−{{ calendarAmount.format(cell.expense) }}</span>
+              <span class="cal-amount__compact">−{{ formatCompactAmount(cell.expense) }}</span>
+            </span>
+            <span v-if="cell.income > 0" class="cal-amount cal-amount--income">
+              <span class="cal-amount__regular">+{{ calendarAmount.format(cell.income) }}</span>
+              <span class="cal-amount__compact">+{{ formatCompactAmount(cell.income) }}</span>
+            </span>
+          </span>
+        </button>
+      </div>
+    </template>
+
+    <!-- 年日历（1~12 月全年网格） -->
+    <div v-else class="cal-year-grid" role="grid" aria-label="全年各月收支网格">
       <button
-        v-for="cell in calendarCells"
-        :key="cell.dateStr"
+        v-for="mCell in yearCells"
+        :key="mCell.ym"
         type="button"
-        class="cal-cell tnum"
+        class="cal-month-cell tnum"
         :class="{
-          'is-outside': !cell.inMonth,
-          'is-today': cell.isToday,
-          'is-selected': ledger.selectedDate === cell.dateStr,
+          'is-current-month': mCell.isCurrentMonth,
+          'is-selected': ledger.selectedYearMonth === mCell.ym,
+          'is-empty': mCell.expense === 0 && mCell.income === 0,
         }"
-        :aria-label="cell.dateStr"
-        :aria-pressed="ledger.selectedDate === cell.dateStr"
-        @click="selectDay(cell.dateStr, cell.inMonth)"
+        :aria-label="mCell.label"
+        :aria-pressed="ledger.selectedYearMonth === mCell.ym"
+        :title="`${mCell.label}（点击筛选该月，双击进入日视图）`"
+        @click="ledger.toggleSelectedYearMonth(mCell.ym)"
+        @dblclick="enterMonthDetail(mCell.month)"
       >
-        <span class="cal-cell__num">{{ cell.day }}</span>
-        <span class="cal-cell__dots" aria-hidden="true">
-          <i v-if="cell.hasExpense" class="dot dot--expense" />
-          <i v-if="cell.hasIncome" class="dot dot--income" />
-        </span>
+        <div class="cal-month-cell__head">
+          <span class="cal-month-cell__name">{{ mCell.month }}月</span>
+          <span v-if="mCell.isCurrentMonth" class="cal-month-cell__tag">本月</span>
+        </div>
+
+        <div v-if="mCell.expense > 0 || mCell.income > 0" class="cal-month-cell__nums">
+          <span v-if="mCell.expense > 0" class="cal-amount cal-amount--expense">
+            −{{ formatCompactAmount(mCell.expense) }}
+          </span>
+          <span v-if="mCell.income > 0" class="cal-amount cal-amount--income">
+            +{{ formatCompactAmount(mCell.income) }}
+          </span>
+        </div>
+        <span v-else class="cal-month-cell__none">—</span>
       </button>
     </div>
 
@@ -58,36 +143,74 @@
       <span class="legend-item">
         <i class="dot dot--income" /> 收入
       </span>
-      <span class="legend-tip">点击日期筛选当日流水</span>
+      <span class="legend-tip">
+        {{ ledger.calendarMode === "year" ? "单击筛选月份，双击进日视图" : "点击日期筛选当日流水" }}
+      </span>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { Left, Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
+import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
+const { formatMoney } = utils;
 
 const TODAY_STR = "2026-11-29";
-const viewYear = ref(2026);
-const viewMonth = ref(11);
-const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
-
-const isCurrentMonth = computed(
-  () => viewYear.value === 2026 && viewMonth.value === 11
+const baseWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
+const weekdays = computed(() =>
+  ledger.weekStart === "周一" ? baseWeekdays : ["日", ...baseWeekdays.slice(0, 6)]
 );
 
-const activityByDate = computed(() => {
-  const map = new Map<string, { expense: boolean; income: boolean }>();
-  for (const tx of ledger.transactions) {
-    const entry = map.get(tx.date) || { expense: false, income: false };
-    if (tx.type === 0 || tx.type === 3) entry.expense = true;
-    if (tx.type === 1) entry.income = true;
-    map.set(tx.date, entry);
+const calendarAmount = new Intl.NumberFormat("zh-CN", {
+  notation: "compact",
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
+const compactCalendarAmount = new Intl.NumberFormat("zh-CN", {
+  notation: "compact",
+  maximumSignificantDigits: 3,
+  useGrouping: false,
+});
+
+function formatCompactAmount(amount: number) {
+  const text = calendarAmount.format(amount);
+  return text.length > 5 ? compactCalendarAmount.format(amount) : text;
+}
+
+const showResetBtn = computed(() => {
+  if (ledger.calendarMode === "year") {
+    return ledger.calendarYear !== 2026 || Boolean(ledger.selectedYearMonth);
   }
-  return map;
+  return ledger.calendarYear !== 2026 || ledger.calendarMonth !== 11 || Boolean(ledger.selectedDate);
+});
+
+const totalsByDate = computed(() => {
+  const totals = new Map<string, { expense: number; income: number }>();
+  for (const tx of ledger.transactions) {
+    if (tx.type !== 0 && tx.type !== 1) continue;
+    const entry = totals.get(tx.date) ?? { expense: 0, income: 0 };
+    if (tx.type === 0) entry.expense += tx.amount;
+    else entry.income += tx.amount;
+    totals.set(tx.date, entry);
+  }
+  return totals;
+});
+
+const totalsByMonth = computed(() => {
+  const totals = new Map<string, { expense: number; income: number }>();
+  for (const tx of ledger.transactions) {
+    if (tx.type !== 0 && tx.type !== 1) continue;
+    const ym = tx.date.slice(0, 7);
+    const entry = totals.get(ym) ?? { expense: 0, income: 0 };
+    if (tx.type === 0) entry.expense += tx.amount;
+    else entry.income += tx.amount;
+    totals.set(ym, entry);
+  }
+  return totals;
 });
 
 function formatDate(y: number, m: number, d: number) {
@@ -95,100 +218,77 @@ function formatDate(y: number, m: number, d: number) {
 }
 
 const calendarCells = computed(() => {
-  const year = viewYear.value;
-  const month = viewMonth.value;
+  const year = ledger.calendarYear;
+  const month = ledger.calendarMonth;
   const firstDay = new Date(year, month - 1, 1);
-  const startOffset = (firstDay.getDay() + 6) % 7;
+  const startOffset =
+    ledger.weekStart === "周一" ? (firstDay.getDay() + 6) % 7 : firstDay.getDay();
   const daysInMonth = new Date(year, month, 0).getDate();
-  const prevMonthDays = new Date(year, month - 1, 0).getDate();
+  const cellCount = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+  const totals = totalsByDate.value;
 
-  const cells: Array<{
-    dateStr: string;
-    day: number;
-    inMonth: boolean;
-    isToday: boolean;
-    hasExpense: boolean;
-    hasIncome: boolean;
-  }> = [];
-
-  for (let i = startOffset - 1; i >= 0; i--) {
-    const d = prevMonthDays - i;
-    const prevDate = new Date(year, month - 2, d);
-    const dateStr = formatDate(
-      prevDate.getFullYear(),
-      prevDate.getMonth() + 1,
-      d
-    );
-    const act = activityByDate.value.get(dateStr);
-    cells.push({
+  return Array.from({ length: cellCount }, (_, index) => {
+    const date = new Date(year, month - 1, 1 - startOffset + index);
+    const cellMonth = date.getMonth() + 1;
+    const day = date.getDate();
+    const dateStr = formatDate(date.getFullYear(), cellMonth, day);
+    const { expense = 0, income = 0 } = totals.get(dateStr) ?? {};
+    const label = [dateStr];
+    if (expense > 0) label.push(`支出 ${formatMoney(expense)}`);
+    if (income > 0) label.push(`收入 ${formatMoney(income)}`);
+    return {
       dateStr,
-      day: d,
-      inMonth: false,
+      day,
+      inMonth: cellMonth === month,
       isToday: dateStr === TODAY_STR,
-      hasExpense: Boolean(act?.expense),
-      hasIncome: Boolean(act?.income),
-    });
-  }
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dateStr = formatDate(year, month, d);
-    const act = activityByDate.value.get(dateStr);
-    cells.push({
-      dateStr,
-      day: d,
-      inMonth: true,
-      isToday: dateStr === TODAY_STR,
-      hasExpense: Boolean(act?.expense),
-      hasIncome: Boolean(act?.income),
-    });
-  }
-
-  const remaining = (7 - (cells.length % 7)) % 7;
-  for (let d = 1; d <= remaining; d++) {
-    const nextDate = new Date(year, month, d);
-    const dateStr = formatDate(
-      nextDate.getFullYear(),
-      nextDate.getMonth() + 1,
-      d
-    );
-    const act = activityByDate.value.get(dateStr);
-    cells.push({
-      dateStr,
-      day: d,
-      inMonth: false,
-      isToday: dateStr === TODAY_STR,
-      hasExpense: Boolean(act?.expense),
-      hasIncome: Boolean(act?.income),
-    });
-  }
-
-  return cells;
+      expense,
+      income,
+      label: label.join("，"),
+    };
+  });
 });
 
-function shiftMonth(delta: number) {
-  const next = new Date(viewYear.value, viewMonth.value - 1 + delta, 1);
-  viewYear.value = next.getFullYear();
-  viewMonth.value = next.getMonth() + 1;
-}
-
-function resetToToday() {
-  viewYear.value = 2026;
-  viewMonth.value = 11;
-  ledger.selectedDate = null;
-}
+const yearCells = computed(() => {
+  const year = ledger.calendarYear;
+  const totals = totalsByMonth.value;
+  return Array.from({ length: 12 }, (_, idx) => {
+    const month = idx + 1;
+    const ym = `${year}-${String(month).padStart(2, "0")}`;
+    const { expense = 0, income = 0 } = totals.get(ym) ?? {};
+    const parts = [`${year}年${month}月`];
+    if (expense > 0) parts.push(`支出 ${formatMoney(expense)}`);
+    if (income > 0) parts.push(`收入 ${formatMoney(income)}`);
+    if (expense === 0 && income === 0) parts.push("暂无流水");
+    return {
+      month,
+      ym,
+      isCurrentMonth: year === 2026 && month === 11,
+      expense,
+      income,
+      label: parts.join("，"),
+    };
+  });
+});
 
 function selectDay(dateStr: string, inMonth: boolean) {
   if (!inMonth) {
     const [y, m] = dateStr.split("-").map(Number);
-    viewYear.value = y;
-    viewMonth.value = m;
+    ledger.setCalendarMonth(y, m);
   }
   ledger.toggleSelectedDate(dateStr);
+}
+
+function enterMonthDetail(month: number) {
+  ledger.setCalendarMonth(ledger.calendarYear, month);
+  ledger.setCalendarMode("month");
 }
 </script>
 
 <style scoped lang="scss">
 .calendar-module {
+  --calendar-expense: var(--ht-money-expense);
+  --calendar-income: var(--ht-money-income);
+
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -198,13 +298,14 @@ function selectDay(dateStr: string, inMonth: boolean) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .cal-head__left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 
   h2 {
     margin: 0;
@@ -214,15 +315,44 @@ function selectDay(dateStr: string, inMonth: boolean) {
   }
 }
 
+.cal-mode-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--ht-surface-subtle);
+  gap: 1px;
+
+  button {
+    height: 22px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ht-ink-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+
+    &.is-active {
+      background: var(--ht-surface);
+      color: var(--ht-ink);
+      font-weight: 650;
+      box-shadow: var(--ht-shadow-xs);
+    }
+  }
+}
+
 .today-btn {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--ht-radius-pill);
   border: 1px solid var(--ht-accent-border);
   background: var(--ht-accent-soft);
   color: var(--ht-accent);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 
   &:hover {
     background: #fde2dc;
@@ -232,7 +362,7 @@ function selectDay(dateStr: string, inMonth: boolean) {
 .cal-nav {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .cal-nav__btn {
@@ -253,16 +383,26 @@ function selectDay(dateStr: string, inMonth: boolean) {
 }
 
 .cal-nav__label {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--ht-ink);
-  min-width: 82px;
+  min-width: 72px;
   text-align: center;
+  white-space: nowrap;
+}
+
+.cal-weekdays,
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+
+  @media (max-width: 360px) {
+    column-gap: 0;
+  }
 }
 
 .cal-weekdays {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
   text-align: center;
   font-size: 11px;
   font-weight: 500;
@@ -270,13 +410,12 @@ function selectDay(dateStr: string, inMonth: boolean) {
 }
 
 .cal-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
+  container-type: inline-size;
 }
 
 .cal-cell {
-  height: 35px;
+  min-height: 49px;
+  min-width: 0;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
@@ -284,10 +423,10 @@ function selectDay(dateStr: string, inMonth: boolean) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 2px;
   cursor: pointer;
-  padding: 0;
+  padding: 4px 0;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 
   &:hover {
@@ -306,18 +445,13 @@ function selectDay(dateStr: string, inMonth: boolean) {
   }
 
   &.is-selected {
+    --calendar-expense: var(--ht-money-expense);
+    --calendar-income: var(--ht-money-income);
+
     background: var(--ht-ink);
     border-color: var(--ht-ink);
     color: #ffffff;
     font-weight: 700;
-
-    .dot--expense {
-      background: #ff9c97;
-    }
-
-    .dot--income {
-      background: #6cdfb7;
-    }
   }
 }
 
@@ -326,11 +460,147 @@ function selectDay(dateStr: string, inMonth: boolean) {
   line-height: 1;
 }
 
-.cal-cell__dots {
+.cal-cell__amounts {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  font-size: 11px;
+  line-height: 12px;
+}
+
+/* 年日历 3×4 月份宫格 */
+.cal-year-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cal-month-cell {
+  min-height: 68px;
+  padding: 8px 9px;
+  border-radius: 11px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+    border-color: var(--ht-line-strong);
+  }
+
+  &.is-empty {
+    opacity: 0.7;
+  }
+
+  &.is-current-month {
+    border-color: var(--ht-accent-border);
+    background: var(--ht-accent-soft);
+
+    .cal-month-cell__name {
+      color: var(--ht-accent);
+    }
+  }
+
+  &.is-selected {
+    background: var(--ht-ink);
+    border-color: var(--ht-ink);
+
+    .cal-month-cell__name {
+      color: #ffffff;
+    }
+
+    .cal-month-cell__tag {
+      background: rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+    }
+
+    .cal-month-cell__none {
+      color: rgba(255, 255, 255, 0.6);
+    }
+  }
+}
+
+.cal-month-cell__head {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 3px;
-  height: 5px;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.cal-month-cell__name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ht-ink);
+  line-height: 1;
+}
+
+.cal-month-cell__tag {
+  padding: 1px 5px;
+  border-radius: var(--ht-radius-pill);
+  background: rgba(225, 76, 46, 0.12);
+  color: var(--ht-accent);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.cal-month-cell__nums {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  font-size: 11px;
+  line-height: 13px;
+}
+
+.cal-month-cell__none {
+  font-size: 12px;
+  color: var(--ht-ink-muted);
+}
+
+.cal-amount {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+
+  &--expense {
+    color: var(--calendar-expense);
+  }
+
+  &--income {
+    color: var(--calendar-income);
+  }
+
+  &__compact {
+    display: none;
+  }
+}
+
+@container (max-width: 380px) {
+  .cal-amount {
+    font-size: 10px;
+    font-size: clamp(9.5px, 3.5cqi, 10px);
+    letter-spacing: -0.02em;
+
+    &__regular {
+      display: none;
+    }
+
+    &__compact {
+      display: inline;
+    }
+  }
 }
 
 .dot {
@@ -340,11 +610,11 @@ function selectDay(dateStr: string, inMonth: boolean) {
   border-radius: 50%;
 
   &--expense {
-    background: var(--ht-money-expense);
+    background: var(--calendar-expense);
   }
 
   &--income {
-    background: var(--ht-money-income);
+    background: var(--calendar-income);
   }
 }
 

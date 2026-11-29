@@ -50,6 +50,13 @@ export function menuList() {
             key: "setting",
             path: "/setting",
             icon: 'setting'
+        },
+        {
+            index: "7",
+            name: "关于",
+            key: "about",
+            path: "/about",
+            icon: 'Info'
         }
     ];
     return { menus };

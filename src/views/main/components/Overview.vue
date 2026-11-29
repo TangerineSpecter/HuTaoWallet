@@ -43,52 +43,57 @@
       <div class="kpi-cell">
         <div class="kpi-cell__label">
           <span class="kpi-dot kpi-dot--expense" />
-          本月支出
+          {{ ledger.isAnnualOverview ? "本年支出" : "本月支出" }}
         </div>
         <div class="kpi-cell__val kpi-cell__val--expense tnum">
-          ¥{{ splitAmount(ledger.monthlyExpense).int
-          }}<span class="dec">.{{ splitAmount(ledger.monthlyExpense).dec }}</span>
+          ¥{{ splitAmount(ledger.activePeriodExpense).int
+          }}<span class="dec">.{{ splitAmount(ledger.activePeriodExpense).dec }}</span>
         </div>
         <div class="kpi-cell__sub">
-          较上月 <span class="delta-good tnum">-13.8%</span>
+          <template v-if="ledger.activePeriodPrefix === '2026-11'">
+            较上月 <span class="delta-good tnum">-13.8%</span>
+          </template>
+          <template v-else>
+            统计区间 <span class="tnum">{{ ledger.activePeriodLabel }}</span>
+          </template>
         </div>
       </div>
 
       <div class="kpi-cell">
         <div class="kpi-cell__label">
           <span class="kpi-dot kpi-dot--income" />
-          本月收入
+          {{ ledger.isAnnualOverview ? "本年收入" : "本月收入" }}
         </div>
         <div class="kpi-cell__val kpi-cell__val--income tnum">
-          ¥{{ splitAmount(ledger.monthlyIncome).int
-          }}<span class="dec">.{{ splitAmount(ledger.monthlyIncome).dec }}</span>
+          ¥{{ splitAmount(ledger.activePeriodIncome).int
+          }}<span class="dec">.{{ splitAmount(ledger.activePeriodIncome).dec }}</span>
         </div>
         <div class="kpi-cell__sub">
-          净结余 <strong class="tnum">{{ formatMoney(ledger.monthlyIncome - ledger.monthlyExpense) }}</strong>
+          净结余 <strong class="tnum">{{ formatMoney(ledger.activePeriodIncome - ledger.activePeriodExpense) }}</strong>
         </div>
       </div>
 
       <div class="kpi-cell">
         <div class="kpi-cell__label">
           <span class="kpi-dot kpi-dot--budget" />
-          剩余可支配预算
-          <span class="budget-tag tnum">{{ ledger.budgetUsedPercent }}%</span>
+          {{ ledger.isAnnualOverview ? "年度预算余量" : "剩余可支配预算" }}
+          <span class="budget-tag tnum">{{ ledger.activeBudgetUsedPercent }}%</span>
         </div>
         <div class="kpi-cell__val tnum">
-          ¥{{ splitAmount(ledger.remainingBudget).int
-          }}<span class="dec">.{{ splitAmount(ledger.remainingBudget).dec }}</span>
+          ¥{{ splitAmount(ledger.activeRemainingBudget).int
+          }}<span class="dec">.{{ splitAmount(ledger.activeRemainingBudget).dec }}</span>
         </div>
         <div
           class="budget-line"
           role="progressbar"
-          :aria-valuenow="ledger.budgetUsedPercent"
+          :aria-valuenow="ledger.activeBudgetUsedPercent"
           aria-valuemin="0"
           aria-valuemax="100"
         >
           <span
             class="budget-line__fill"
-            :class="{ 'is-high': ledger.budgetUsedPercent >= 85 }"
-            :style="{ width: ledger.budgetUsedPercent + '%' }"
+            :class="{ 'is-high': ledger.activeBudgetUsedPercent >= 85 }"
+            :style="{ width: ledger.activeBudgetUsedPercent + '%' }"
           />
         </div>
       </div>

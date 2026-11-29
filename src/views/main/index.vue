@@ -4,10 +4,10 @@
     <header class="context-bar">
       <div class="context-bar__left">
         <span class="live-indicator" aria-hidden="true" />
-        <span class="context-title">{{ ledger.currentBook }} · 2026 年 11 月</span>
+        <span class="context-title">{{ ledger.currentBook }} · {{ ledger.activePeriodLabel }}</span>
         <span class="context-divider" aria-hidden="true" />
         <span class="context-stat">
-          结余率 <strong class="tnum">{{ ledger.savingsRate }}%</strong>
+          结余率 <strong class="tnum">{{ ledger.activeSavingsRate }}%</strong>
         </span>
       </div>
 
@@ -66,12 +66,13 @@ const ledger = useLedgerStore();
 function quickOpen(tpl: QuickTemplate) {
   ledger.openRecordModal({
     category: tpl.category,
+    subCategory: tpl.subCategory,
     name: tpl.name,
     amount: tpl.amount,
     account: tpl.account,
     type: tpl.type,
     icon: tpl.icon,
-    remark: `${tpl.account} · 快捷记账`,
+    remark: `${tpl.account} · ${tpl.subCategory}`,
   });
 }
 </script>
