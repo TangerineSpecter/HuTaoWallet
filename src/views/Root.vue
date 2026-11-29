@@ -26,6 +26,22 @@ import {
 } from "@element-plus/icons-vue";
 import MenuView from "@/components/layout/menu/index.vue";
 import HeaderView from "@/components/layout/header/index.vue";
+
+import { store } from '@/store/index'
+let piniaStoreA = store()
+console.log(piniaStoreA.piniaMsg);
+
+piniaStoreA.piniaMsg = "edit msg"
+console.log(piniaStoreA.piniaMsg)
+
+piniaStoreA.$patch({
+  piniaMsg: "patch msg",
+  name: "patch name"
+})
+
+console.log(piniaStoreA.name)
+
+piniaStoreA.setName("set name")
 </script>
 
 <style scoped lang="scss">

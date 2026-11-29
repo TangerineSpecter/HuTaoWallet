@@ -1,19 +1,31 @@
-import {
-	createStore
-} from 'vuex'
+import { defineStore } from "pinia";
 
-// 创建一个新的 store 实例
-const store = createStore({
-	state() {
+export const store = defineStore("store", {
+	state: () => {
 		return {
-			count: 0
+			piniaMsg: "hello pinia",
+			name: "pinia"
+		};
+	},
+	getters: {},
+	actions: {
+		setName(data: string) {
+			this.name = data;
 		}
 	},
-	mutations: {
-		increment(state) {
-			state.count++
-		}
-	}
-})
+});
 
-export default store;
+export const store1 = defineStore("store1", {
+	state: () => {
+		return {
+			piniaMsg: "hello pinia",
+			name: "pinia"
+		};
+	},
+	getters: {},
+	actions: {
+		setName(data: string) {
+			this.name = data;
+		}
+	},
+});
