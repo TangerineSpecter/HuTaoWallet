@@ -13,6 +13,11 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    css: {
+      postcss: {
+        plugins: [],
+      },
+    },
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "src"),

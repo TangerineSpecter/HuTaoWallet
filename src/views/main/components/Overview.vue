@@ -1,126 +1,386 @@
 <template>
-  <p class="title" data-color="purple">概览</p>
-  <el-row :gutter="10">
-    <el-col :span="8">
-      <el-row>
-        <el-col
-          :span="24"
-          class="card"
-          style="background-color: rgb(236, 248, 242)"
+  <div class="wealth-overview">
+    <!-- 上半区：净资产主数字 + 资产负债构成比例条 -->
+    <div class="wealth-hero">
+      <div class="wealth-hero__main">
+        <div class="wealth-eyebrow">
+          <span>净资产</span>
+          <span class="trend-chip tnum">
+            <TrendingUp theme="outline" size="12" :stroke-width="3.6" />
+            +6.4% 较上月
+          </span>
+        </div>
+
+        <div class="wealth-figure tnum">
+          <span class="wealth-figure__sym">¥</span>
+          <span class="wealth-figure__int">{{ splitAmount(ledger.netWorth).int }}</span>
+          <span class="wealth-figure__dec">.{{ splitAmount(ledger.netWorth).dec }}</span>
+        </div>
+      </div>
+
+      <div class="wealth-composition">
+        <div class="composition-legend">
+          <router-link to="/credit-card" class="comp-item comp-item--link" title="查看全部账户">
+            <i class="comp-dot comp-dot--asset" />
+            总资产
+            <strong class="tnum">{{ formatMoney(ledger.totalAssets) }}</strong>
+          </router-link>
+          <span class="comp-item">
+            <i class="comp-dot comp-dot--debt" />
+            负债
+            <strong class="tnum">{{ formatMoney(ledger.creditDebt) }}</strong>
+          </span>
+        </div>
+        <div class="composition-bar" aria-hidden="true">
+          <span class="composition-bar__asset" :style="{ width: assetRatio + '%' }" />
+          <span class="composition-bar__debt" :style="{ width: debtRatio + '%' }" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 下半区：建筑感水平分隔线 + 3列纯净 KPI（无廉价彩色方框） -->
+    <div class="kpi-strip">
+      <div class="kpi-cell">
+        <div class="kpi-cell__label">
+          <span class="kpi-dot kpi-dot--expense" />
+          本月支出
+        </div>
+        <div class="kpi-cell__val kpi-cell__val--expense tnum">
+          ¥{{ splitAmount(ledger.monthlyExpense).int
+          }}<span class="dec">.{{ splitAmount(ledger.monthlyExpense).dec }}</span>
+        </div>
+        <div class="kpi-cell__sub">
+          较上月 <span class="delta-good tnum">-13.8%</span>
+        </div>
+      </div>
+
+      <div class="kpi-cell">
+        <div class="kpi-cell__label">
+          <span class="kpi-dot kpi-dot--income" />
+          本月收入
+        </div>
+        <div class="kpi-cell__val kpi-cell__val--income tnum">
+          ¥{{ splitAmount(ledger.monthlyIncome).int
+          }}<span class="dec">.{{ splitAmount(ledger.monthlyIncome).dec }}</span>
+        </div>
+        <div class="kpi-cell__sub">
+          净结余 <strong class="tnum">{{ formatMoney(ledger.monthlyIncome - ledger.monthlyExpense) }}</strong>
+        </div>
+      </div>
+
+      <div class="kpi-cell">
+        <div class="kpi-cell__label">
+          <span class="kpi-dot kpi-dot--budget" />
+          剩余可支配预算
+          <span class="budget-tag tnum">{{ ledger.budgetUsedPercent }}%</span>
+        </div>
+        <div class="kpi-cell__val tnum">
+          ¥{{ splitAmount(ledger.remainingBudget).int
+          }}<span class="dec">.{{ splitAmount(ledger.remainingBudget).dec }}</span>
+        </div>
+        <div
+          class="budget-line"
+          role="progressbar"
+          :aria-valuenow="ledger.budgetUsedPercent"
+          aria-valuemin="0"
+          aria-valuemax="100"
         >
-          <el-space direction="vertical" alignment="flex-start" :fill="true">
-            <p class="title" data-color="green">本月支出</p>
-            <p class="panel-money">{{ money }}</p>
-            <p class="panel-statis">
-              <el-icon class="static-icon-green"><CaretBottom /></el-icon>
-              <span class="statis-number-green"> 13.8% </span>较上月
-            </p>
-          </el-space>
-        </el-col>
-      </el-row>
-    </el-col>
-    <el-col :span="8">
-      <el-row>
-        <el-col
-          :span="24"
-          class="card"
-          style="background-color: rgb(234, 248, 254)"
-        >
-          <el-space direction="vertical" alignment="flex-start" :fill="true">
-            <p class="title" data-color="blue">净值产</p>
-            <p class="panel-money">{{ money }}</p>
-            <p class="panel-statis">
-              <el-icon class="static-icon-red"><CaretTop /></el-icon>
-              <span class="statis-number-red"> 25.9% </span>较上月
-            </p>
-          </el-space>
-        </el-col>
-      </el-row>
-    </el-col>
-    <el-col :span="8">
-      <el-row>
-        <el-col
-          :span="24"
-          class="card"
-          style="background-color: rgb(242, 238, 255)"
-        >
-          <el-space direction="vertical" alignment="flex-start" :fill="true">
-            <p class="title" data-color="purple">剩余可只配预算</p>
-            <p class="panel-money">
-              {{ money }}
-            </p>
-            <el-progress
-              class="budget-progress"
-              :text-inside="true"
-              :stroke-width="26"
-              :percentage="70"
-              :color="customColor"
-            />
-          </el-space>
-        </el-col>
-      </el-row>
-    </el-col>
-  </el-row>
+          <span
+            class="budget-line__fill"
+            :class="{ 'is-high': ledger.budgetUsedPercent >= 85 }"
+            :style="{ width: ledger.budgetUsedPercent + '%' }"
+          />
+        </div>
+      </div>
+    </div>
+  </div>
 </template>
+
 <script setup lang="ts">
+import { computed } from "vue";
+import { TrendingUp } from "@icon-park/vue-next";
+import { useLedgerStore } from "@/store/ledger";
 import { utils } from "@/utils/utils";
-import { CaretBottom, CaretTop } from "@element-plus/icons-vue";
 
-const money = utils.formatMoney(14950.88);
-const customColor = "rgb(177,168,255)";
-const redColor = "rgb(252, 81, 68)";
-const greenColor = "rgb(114, 180, 90)";
+const ledger = useLedgerStore();
+const { formatMoney } = utils;
+
+const assetRatio = computed(() => {
+  const sum = ledger.totalAssets + ledger.creditDebt;
+  return sum > 0 ? (ledger.totalAssets / sum) * 100 : 100;
+});
+
+const debtRatio = computed(() => Math.max(0, 100 - assetRatio.value));
+
+function splitAmount(value: number) {
+  const fixed = Math.abs(value).toFixed(2);
+  const [rawInt, dec] = fixed.split(".");
+  const int = Number(rawInt).toLocaleString("zh-CN");
+  return { int, dec };
+}
 </script>
+
 <style scoped lang="scss">
-.panel-statis {
-  background-color: white;
-  font-weight: 700;
+.wealth-overview {
   display: flex;
-  transform: translateY(70%);
-}
-.panel-money {
-  position: absolute;
-  left: 15px;
-  top: 20px;
-  font-weight: 800;
-  font-size: 2em;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
 }
 
-//进度条样式
-.static-icon {
-  margin-right: 3px;
-  &-red {
-    @extend .static-icon;
-    margin-top: 4px;
-    color: v-bind(redColor);
+.wealth-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+.wealth-hero__main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wealth-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ht-ink-secondary);
+}
+
+.trend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-money-income-bg);
+  color: #218f6a;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.wealth-figure {
+  display: flex;
+  align-items: baseline;
+  line-height: 1;
+  letter-spacing: -0.03em;
+
+  &__sym {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--ht-ink-muted);
+    margin-right: 4px;
   }
-  &-green {
-    @extend .static-icon;
-    margin-top: 4px;
-    color: v-bind(greenColor);
+
+  &__int {
+    font-size: clamp(34px, 3.6vw, 46px);
+    font-weight: 700;
+    color: var(--ht-ink);
+  }
+
+  &__dec {
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--ht-ink-muted);
   }
 }
 
-.statis-number {
-  margin-right: 10px;
-  &-red {
-    @extend .static-icon;
-    color: v-bind(redColor);
-  }
-  &-green {
-    @extend .static-icon;
-    color: v-bind(greenColor);
-  }
+.wealth-composition {
+  min-width: 210px;
+  max-width: 280px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 4px;
 }
-.budget-progress {
-  padding-top: 30px;
-  ::v-deep .el-progress-bar__outer {
-    background-color: white;
+
+.composition-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ht-ink-secondary);
+}
+
+.comp-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+
+  strong {
+    color: var(--ht-ink);
+    font-weight: 650;
+  }
+
+  &--link:hover strong {
+    color: var(--ht-accent);
   }
 }
 
-.el-space {
-  width: 100%;
+.comp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+
+  &--asset {
+    background: var(--ht-money-income);
+  }
+
+  &--debt {
+    background: var(--ht-money-expense);
+  }
+}
+
+.composition-bar {
+  height: 5px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-surface-subtle);
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+
+  &__asset {
+    background: var(--ht-money-income);
+    border-radius: var(--ht-radius-pill);
+  }
+
+  &__debt {
+    background: var(--ht-money-expense);
+    border-radius: var(--ht-radius-pill);
+  }
+}
+
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-top: 18px;
+  border-top: 1px solid var(--ht-line);
+}
+
+.kpi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 18px;
+
+  & + & {
+    padding-left: 20px;
+    border-left: 1px solid var(--ht-line);
+  }
+}
+
+.kpi-cell__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ht-ink-secondary);
+}
+
+.kpi-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+
+  &--expense {
+    background: var(--ht-money-expense);
+  }
+
+  &--income {
+    background: var(--ht-money-income);
+  }
+
+  &--budget {
+    background: var(--ht-money-transfer);
+  }
+}
+
+.budget-tag {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ht-ink-muted);
+}
+
+.kpi-cell__val {
+  font-size: clamp(20px, 1.9vw, 25px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--ht-ink);
+
+  .dec {
+    font-size: 14px;
+    opacity: 0.72;
+  }
+
+  &--expense {
+    color: var(--ht-money-expense);
+  }
+
+  &--income {
+    color: var(--ht-money-income);
+  }
+}
+
+.kpi-cell__sub {
+  font-size: 12px;
+  color: var(--ht-ink-muted);
+
+  strong {
+    color: var(--ht-ink-secondary);
+    font-weight: 600;
+  }
+}
+
+.delta-good {
+  color: #218f6a;
+  font-weight: 600;
+}
+
+.budget-line {
+  margin-top: 4px;
+  height: 5px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-surface-subtle);
+  overflow: hidden;
+}
+
+.budget-line__fill {
+  display: block;
   height: 100%;
+  border-radius: inherit;
+  background: var(--ht-money-transfer);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-high {
+    background: var(--ht-accent);
+  }
+}
+
+@media (max-width: 700px) {
+  .kpi-strip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .kpi-cell {
+    padding-right: 0;
+
+    & + & {
+      padding-left: 0;
+      padding-top: 16px;
+      border-left: 0;
+      border-top: 1px solid var(--ht-line);
+    }
+  }
 }
 </style>

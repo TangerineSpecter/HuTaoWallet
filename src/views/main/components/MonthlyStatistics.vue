@@ -1,97 +1,346 @@
 <template>
-  <p class="title" data-color="blue">本月支出统计概览</p>
-  <div ref="chartContainer" style="height: 40vh; width: 100%"></div>
+  <section class="panel" aria-label="支出结构分布">
+    <div class="panel__head">
+      <div class="head-title">
+        <h2>支出结构</h2>
+        <span class="head-badge tnum">{{ categories.length }} 类</span>
+      </div>
+      <router-link to="/pie-chart" class="head-link">
+        <span>明细</span>
+        <Right theme="outline" size="13" :stroke-width="3.2" />
+      </router-link>
+    </div>
+
+    <!-- 顶部结构比例条 -->
+    <div class="stacked-bar" aria-hidden="true">
+      <span
+        v-for="(item, idx) in topCategories"
+        :key="item.name"
+        :style="{ width: item.share + '%', background: palette[idx % palette.length] }"
+        :class="{ 'is-dim': hoveredIndex !== null && hoveredIndex !== idx }"
+      />
+    </div>
+
+    <div class="donut-layout">
+      <div class="donut-wrap">
+        <div ref="chartContainer" class="donut-chart" />
+        <div class="donut-center">
+          <span class="donut-center__label">{{ activeCategory ? activeCategory.name : "总支出" }}</span>
+          <strong class="donut-center__value tnum">
+            {{ formatMoney(activeCategory ? activeCategory.value : totalExpense) }}
+          </strong>
+          <span v-if="activeCategory" class="donut-center__share tnum">{{ activeCategory.share }}%</span>
+        </div>
+      </div>
+
+      <ul class="category-list">
+        <li
+          v-for="(item, idx) in topCategories"
+          :key="item.name"
+          class="category-row"
+          :class="{ 'is-active': hoveredIndex === idx }"
+          @mouseenter="highlightIndex(idx)"
+          @mouseleave="clearHighlight()"
+        >
+          <span class="category-row__dot" :style="{ background: palette[idx % palette.length] }" />
+          <span class="category-row__name">{{ item.name }}</span>
+          <span class="category-row__share tnum">{{ item.share }}%</span>
+          <strong class="category-row__val tnum">{{ formatMoney(item.value) }}</strong>
+        </li>
+      </ul>
+    </div>
+  </section>
 </template>
+
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import * as echarts from "echarts";
+import { Right } from "@icon-park/vue-next";
+import { useLedgerStore } from "@/store/ledger";
 import { utils } from "@/utils/utils";
 
-const chartContainer = ref();
-let chartDom: any;
-onMounted(() => {
-  chartView();
+const ledger = useLedgerStore();
+const { formatMoney } = utils;
+
+const palette = ["#E8807B", "#6D59FE", "#4CA4FF", "#6CDFB7", "#F2B05E", "#9CA3AF"];
+
+const chartContainer = ref<HTMLDivElement | null>(null);
+let chartInstance: echarts.ECharts | null = null;
+let resizeObserver: ResizeObserver | null = null;
+const hoveredIndex = ref<number | null>(null);
+
+const totalExpense = computed(() =>
+  ledger.categoryBreakdown.reduce((sum, item) => sum + item.value, 0)
+);
+
+const categories = computed(() => {
+  const total = totalExpense.value || 1;
+  return ledger.categoryBreakdown.map((item) => ({
+    ...item,
+    share: Number(((item.value / total) * 100).toFixed(1)),
+  }));
 });
 
-const money = utils.formatMoney(86532.12);
+const topCategories = computed(() => categories.value.slice(0, 5));
 
-function chartView() {
-  chartDom = echarts.init(chartContainer.value);
-  var option = {
-    grid: {
-      top: 10,
-      bottom: 20,
-    },
-    tooltip: {
-      trigger: "item",
-      backgroundColor: "rgba(0,0,0,0.8)",
-      borderColor: "rgba(255,255,255,0)",
-      textStyle: {
-        color: "#FFF",
-        fontWeight: "bold",
-        fontFamily: "sans-serif",
-        fontSize: 10,
-      },
-      //自定义展示
-      formatter: function (params: any) {
-        return "支出：￥" + params.data.value;
-      },
-    },
-    series: [
-      {
-        name: "支出",
-        type: "pie",
-        radius: ["50%", "70%"],
-        label: {
-          show: true,
-        },
-        emphasis: {
-          label: {
-            show: false,
-          },
-        },
-        labelLine: {
-          show: true,
-        },
-        data: [
-          { value: 3048, name: "住房" },
-          { value: 735, name: "餐饮" },
-          { value: 580, name: "旅游" },
-          { value: 484, name: "宠物" },
-          { value: 300, name: "日用品" },
-          { value: 200, name: "电器" },
-          { value: 250, name: "交通" },
-        ],
-      },
-    ],
-    graphic: [
-      {
-        type: "text",
-        left: "center",
-        top: "45%",
-        style: {
-          text: "本月支出",
-          textAlign: "center",
-          font: "bold 0.9em Inter, system-ui, Avenir, Helvetica, Arial, sans-serif",
-          fill: "rgb(151,153,166)",
-        },
-      },
-      {
-        type: "text",
-        left: "center",
-        top: "50%",
-        style: {
-          text: money,
-          textAlign: "center",
-          font: "bolder 1.3em Inter, system-ui, Avenir, Helvetica, Arial, sans-serif",
-        },
-      },
-    ],
-  };
-  chartDom.setOption(option);
-  // 监听窗口大小变化，重新设置图表宽高
-  //   window.addEventListener("resize", handleResize);
+const activeCategory = computed(() => {
+  if (hoveredIndex.value === null) return null;
+  return categories.value[hoveredIndex.value] || null;
+});
+
+function highlightIndex(idx: number) {
+  hoveredIndex.value = idx;
+  chartInstance?.dispatchAction({ type: "highlight", seriesIndex: 0, dataIndex: idx });
 }
+
+function clearHighlight() {
+  if (hoveredIndex.value !== null) {
+    chartInstance?.dispatchAction({
+      type: "downplay",
+      seriesIndex: 0,
+      dataIndex: hoveredIndex.value,
+    });
+  }
+  hoveredIndex.value = null;
+}
+
+function renderChart() {
+  if (!chartInstance) return;
+  chartInstance.setOption(
+    {
+      color: palette,
+      tooltip: { show: false },
+      series: [
+        {
+          name: "支出结构",
+          type: "pie",
+          radius: ["70%", "89%"],
+          center: ["50%", "50%"],
+          padAngle: 2,
+          avoidLabelOverlap: false,
+          label: { show: false },
+          labelLine: { show: false },
+          itemStyle: {
+            borderRadius: 5,
+            borderColor: "#ffffff",
+            borderWidth: 2,
+          },
+          emphasis: {
+            scale: true,
+            scaleSize: 4,
+          },
+          data: categories.value.map((item) => ({
+            name: item.name,
+            value: item.value,
+          })),
+        },
+      ],
+    },
+    true
+  );
+}
+
+onMounted(() => {
+  if (!chartContainer.value) return;
+  chartInstance = echarts.init(chartContainer.value);
+  renderChart();
+
+  chartInstance.on("mouseover", (params) => {
+    if (typeof params.dataIndex === "number") {
+      hoveredIndex.value = params.dataIndex;
+    }
+  });
+  chartInstance.on("mouseout", () => {
+    hoveredIndex.value = null;
+  });
+
+  resizeObserver = new ResizeObserver(() => chartInstance?.resize());
+  resizeObserver.observe(chartContainer.value);
+});
+
+watch(categories, renderChart, { deep: true });
+
+onUnmounted(() => {
+  resizeObserver?.disconnect();
+  chartInstance?.dispose();
+});
 </script>
+
 <style scoped lang="scss">
+.panel {
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  border-radius: var(--ht-radius-xl);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--ht-shadow-card);
+}
+
+.panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--ht-ink);
+  }
+}
+
+.head-badge {
+  font-size: 11.5px;
+  color: var(--ht-ink-muted);
+}
+
+.head-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ht-ink-secondary);
+
+  &:hover {
+    color: var(--ht-accent);
+  }
+}
+
+.stacked-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--ht-surface-subtle);
+
+  span {
+    display: block;
+    height: 100%;
+    transition: opacity 0.16s ease;
+
+    &.is-dim {
+      opacity: 0.35;
+    }
+  }
+}
+
+.donut-layout {
+  display: grid;
+  grid-template-columns: 146px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+}
+
+.donut-wrap {
+  position: relative;
+  width: 146px;
+  height: 146px;
+  margin: 0 auto;
+}
+
+.donut-chart {
+  width: 100%;
+  height: 100%;
+}
+
+.donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+  padding: 16px;
+}
+
+.donut-center__label {
+  font-size: 11px;
+  color: var(--ht-ink-muted);
+}
+
+.donut-center__value {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ht-money-expense);
+  margin-top: 2px;
+  line-height: 1.2;
+}
+
+.donut-center__share {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ht-ink-secondary);
+  margin-top: 2px;
+}
+
+.category-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.category-row {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  cursor: default;
+  transition: background 0.14s ease;
+
+  &.is-active {
+    background: var(--ht-surface-subtle);
+  }
+}
+
+.category-row__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.category-row__name {
+  color: var(--ht-ink);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.category-row__share {
+  font-size: 11.5px;
+  color: var(--ht-ink-muted);
+}
+
+.category-row__val {
+  font-weight: 700;
+  color: var(--ht-money-expense);
+  min-width: 68px;
+  text-align: right;
+}
+
+@media (max-width: 560px) {
+  .donut-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>

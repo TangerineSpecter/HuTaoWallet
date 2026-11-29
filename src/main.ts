@@ -4,7 +4,8 @@ import App from './App.vue'
 import router from './router'
 //字体
 import './styles/font.css';
-//引入全局样式和主题
+//引入设计系统变量与全局基础样式
+import './styles/design-tokens.scss';
 import "./styles/default.css"
 import "./styles/default.scss"
 //引入组件

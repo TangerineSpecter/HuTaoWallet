@@ -1,81 +1,437 @@
 <template>
-  <p class="title" data-color="red">近期账单</p>
-  <el-scrollbar :height="maxHeight">
-    <template v-for="(item, i) in recordDatas" :key="i">
-      <div class="detail-title">
-        <span>{{ item.date }}</span>
-        <div>
-          <span v-if="item.income !== ''">收 {{ item.income }} </span>
-          <span v-if="item.pay !== ''"> 支 {{ item.pay }}</span>
-        </div>
+  <section class="record-module" aria-label="近期账单流水">
+    <svg class="tx-icon-filters" width="0" height="0" aria-hidden="true" focusable="false">
+      <defs>
+        <filter id="billing-expense-icon-color" color-interpolation-filters="sRGB">
+          <feFlood flood-color="var(--ht-money-expense)" />
+          <feComposite in2="SourceGraphic" operator="in" />
+        </filter>
+        <filter id="billing-income-icon-color" color-interpolation-filters="sRGB">
+          <feFlood flood-color="var(--ht-money-income)" />
+          <feComposite in2="SourceGraphic" operator="in" />
+        </filter>
+      </defs>
+    </svg>
+    <div class="record-head">
+      <h2>近期账单</h2>
+      <div class="mini-filter" role="group" aria-label="筛选账单类型">
+        <button
+          v-for="tab in filterTabs"
+          :key="tab.value"
+          type="button"
+          :class="{ 'is-active': activeFilter === tab.value }"
+          @click="activeFilter = tab.value"
+        >
+          {{ tab.label }}
+        </button>
       </div>
-      <!-- <el-space
-        direction="vertical"
-        alignment="flex-start"
-        :size="10"
-        class="detail"
-      > -->
-      <template v-for="(detail, i) in item.details" :key="i">
-        <el-row>
-          <el-space :size="logoSpace" wrap>
-            <div
-              :class="{
-                'logo-box-red': detail.type === 0,
-                'logo-box-green': detail.type === 1,
-                'logo-box-purple': detail.type === 2,
-                'logo-box-blue': detail.type === 3,
-              }"
-            >
-              <svg class="logo" aria-hidden="true">
-                <use :xlink:href="detail.path" />
+    </div>
+
+    <!-- 当前激活的日期或搜索筛选条件提示 -->
+    <div v-if="ledger.selectedDate || ledger.searchQuery" class="active-filters">
+      <span v-if="ledger.selectedDate" class="filter-chip tnum">
+        日期：{{ ledger.selectedDate }}
+        <button type="button" aria-label="取消日期筛选" @click="ledger.selectedDate = null">
+          <Close theme="outline" size="11" :stroke-width="3.5" />
+        </button>
+      </span>
+      <span v-if="ledger.searchQuery" class="filter-chip">
+        搜索：{{ ledger.searchQuery }}
+        <button type="button" aria-label="清除搜索词" @click="ledger.searchQuery = ''">
+          <Close theme="outline" size="11" :stroke-width="3.5" />
+        </button>
+      </span>
+    </div>
+
+    <div v-if="groupedRecords.length" class="record-feed">
+      <div v-for="group in groupedRecords" :key="group.date" class="day-group">
+        <div class="day-group__head">
+          <span class="day-group__date">{{ group.label }}</span>
+          <span class="day-group__summary tnum">
+            <span v-if="group.income > 0" class="sum-in">收 {{ formatCompact(group.income) }}</span>
+            <span v-if="group.expense > 0" class="sum-out">支 {{ formatCompact(group.expense) }}</span>
+          </span>
+        </div>
+
+        <ul class="tx-list">
+          <li v-for="tx in group.items" :key="tx.id" class="tx-row">
+            <span class="tx-icon" :class="iconToneClass(tx.type)">
+              <svg class="tx-svg" aria-hidden="true">
+                <use :xlink:href="tx.icon" />
               </svg>
+            </span>
+
+            <div class="tx-info">
+              <div class="tx-name">{{ tx.name }}</div>
+              <div class="tx-remark">{{ tx.remark }}</div>
             </div>
-            <el-space
-              direction="vertical"
-              :size="walletSize"
-              alignment="flex-start"
-            >
-              <div class="wallet">{{ detail.name }}</div>
-              <div class="remark">{{ detail.remark }}</div>
-            </el-space>
-            <div
-              :class="{
-                'money-red': detail.type === 0,
-                'money-green': detail.type === 1,
-                'money-purple': detail.type === 2,
-                'money-blue': detail.type === 3,
-              }"
-            >
-              {{ detail.money }}
+
+            <div class="tx-amount tnum" :class="amountToneClass(tx.type)">
+              {{ amountPrefix(tx.type) }}{{ formatMoney(tx.amount) }}
             </div>
-          </el-space>
-        </el-row>
-      </template>
-      <!-- </el-space> -->
-    </template>
-  </el-scrollbar>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <div v-else class="empty-feed">
+      <p>当前条件下暂无账单记录</p>
+      <button type="button" class="empty-cta" @click="ledger.openRecordModal()">
+        立即记一笔
+      </button>
+    </div>
+  </section>
 </template>
+
 <script setup lang="ts">
-import { ref } from "vue";
-import { recordList } from "./recordData";
-import { logoSpace, walletSpace } from "@/config";
-const size = ref(logoSpace);
-const walletSize = ref(walletSpace);
-//我的资产列表最大尺寸 - 最多展示两行
-const maxHeight = "480px";
-const { recordDatas } = recordList();
+import { computed, ref } from "vue";
+import { Close } from "@icon-park/vue-next";
+import { useLedgerStore, type LedgerTransaction, type RecordType } from "@/store/ledger";
+import { utils } from "@/utils/utils";
+
+const ledger = useLedgerStore();
+const { formatMoney } = utils;
+
+type FilterValue = "all" | "0" | "1" | "2" | "3";
+const activeFilter = ref<FilterValue>("all");
+
+const filterTabs: { label: string; value: FilterValue }[] = [
+  { label: "全部", value: "all" },
+  { label: "支出", value: "0" },
+  { label: "收入", value: "1" },
+  { label: "转账", value: "2" },
+  { label: "还款", value: "3" },
+];
+
+const weekNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function formatDateLabel(dateStr: string) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const w = weekNames[dt.getDay()];
+  return `${m}月${d}日 · ${w}`;
+}
+
+function formatCompact(val: number) {
+  return `¥${val.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+}
+
+const filteredTransactions = computed(() => {
+  const q = ledger.searchQuery.trim().toLowerCase();
+  return ledger.transactions.filter((tx) => {
+    if (ledger.selectedDate && tx.date !== ledger.selectedDate) return false;
+    if (activeFilter.value !== "all" && String(tx.type) !== activeFilter.value) return false;
+    if (q) {
+      const hay = `${tx.name} ${tx.category} ${tx.remark} ${tx.account} ${tx.amount}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+});
+
+const groupedRecords = computed(() => {
+  const map = new Map<
+    string,
+    { date: string; label: string; income: number; expense: number; items: LedgerTransaction[] }
+  >();
+  for (const tx of filteredTransactions.value) {
+    let bucket = map.get(tx.date);
+    if (!bucket) {
+      bucket = {
+        date: tx.date,
+        label: formatDateLabel(tx.date),
+        income: 0,
+        expense: 0,
+        items: [],
+      };
+      map.set(tx.date, bucket);
+    }
+    bucket.items.push(tx);
+    if (tx.type === 1) bucket.income += tx.amount;
+    if (tx.type === 0) bucket.expense += tx.amount;
+  }
+  return Array.from(map.values()).sort((a, b) => (a.date < b.date ? 1 : -1));
+});
+
+// 严格保留原有四类数字颜色与图标底色：0支出(#E8807B) 1收入(#6CDFB7) 2转账(#6D59FE) 3还款(#4CA4FF)
+function iconToneClass(type: RecordType) {
+  if (type === 0) return "tx-icon--expense";
+  if (type === 1) return "tx-icon--income";
+  if (type === 2) return "tx-icon--transfer";
+  return "tx-icon--repay";
+}
+
+function amountToneClass(type: RecordType) {
+  if (type === 0) return "tx-amount--expense";
+  if (type === 1) return "tx-amount--income";
+  if (type === 2) return "tx-amount--transfer";
+  return "tx-amount--repay";
+}
+
+function amountPrefix(type: RecordType) {
+  if (type === 0) return "-";
+  if (type === 1) return "+";
+  return "";
+}
 </script>
 
 <style scoped lang="scss">
-.detail {
+.record-module {
   display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.record-head {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  &-title {
-    @extend .detail;
-    font-weight: bold;
-    font-size: 14px;
-    color: var(--grey-color);
-    margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--ht-ink);
+  }
+}
+
+.mini-filter {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ht-surface-subtle);
+  gap: 1px;
+
+  button {
+    height: 24px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ht-ink-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+
+    &.is-active {
+      background: var(--ht-surface);
+      color: var(--ht-ink);
+      font-weight: 650;
+      box-shadow: var(--ht-shadow-xs);
+    }
+  }
+}
+
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-accent-soft);
+  color: var(--ht-accent);
+  font-size: 11.5px;
+  font-weight: 500;
+
+  button {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    display: inline-flex;
+    cursor: pointer;
+  }
+}
+
+.record-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 465px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.day-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.day-group__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 5px;
+  border-bottom: 1px solid var(--ht-line);
+  font-size: 11.5px;
+}
+
+.day-group__date {
+  font-weight: 600;
+  color: var(--ht-ink-secondary);
+}
+
+.day-group__summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.sum-in {
+  color: var(--ht-money-income);
+}
+
+.sum-out {
+  color: var(--ht-money-expense);
+}
+
+.tx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tx-list > li + li {
+  border-top: 1px solid rgba(20, 21, 24, 0.045);
+}
+
+.tx-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 4px;
+  border-radius: 10px;
+  transition: background 0.14s ease;
+
+  &:hover {
+    background: var(--ht-surface-subtle);
+  }
+}
+
+.tx-icon-filters {
+  position: absolute;
+}
+
+.tx-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+
+  &--expense {
+    background: var(--ht-money-expense-bg);
+
+    .tx-svg { filter: url(#billing-expense-icon-color); }
+  }
+
+  &--income {
+    background: var(--ht-money-income-bg);
+
+    .tx-svg { filter: url(#billing-income-icon-color); }
+  }
+
+  &--transfer {
+    background: var(--ht-money-transfer-bg);
+  }
+
+  &--repay {
+    background: var(--ht-money-repay-bg);
+  }
+}
+
+.tx-svg {
+  width: 20px;
+  height: 20px;
+}
+
+.tx-info {
+  min-width: 0;
+}
+
+.tx-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ht-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tx-remark {
+  font-size: 11.5px;
+  color: var(--ht-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
+.tx-amount {
+  font-size: 14.5px;
+  font-weight: 700;
+  white-space: nowrap;
+
+  &--expense {
+    color: var(--ht-money-expense); // #E8807B
+  }
+
+  &--income {
+    color: var(--ht-money-income); // #6CDFB7
+  }
+
+  &--transfer {
+    color: var(--ht-money-transfer); // #6D59FE
+  }
+
+  &--repay {
+    color: var(--ht-money-repay); // #4CA4FF
+  }
+}
+
+.empty-feed {
+  padding: 26px 16px;
+  text-align: center;
+  border: 1px dashed var(--ht-line-strong);
+  border-radius: 12px;
+  background: var(--ht-surface-subtle);
+
+  p {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--ht-ink-muted);
+  }
+}
+
+.empty-cta {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--ht-accent);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--ht-accent-hover);
   }
 }
 </style>

@@ -8,6 +8,7 @@ const routes = [
     {
         path: '/', // 路由路径
         name: 'home', // 路由名称
+        redirect: '/main',
         component: () => import('@/views/Root.vue'), // 异步加载
         children: [
             {

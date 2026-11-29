@@ -1,0 +1,117 @@
+:root {
+  /* Core Surfaces — Warm Alabaster & Pure Porcelain */
+  --ht-canvas: #f7f7f5;
+  --ht-surface: #ffffff;
+  --ht-surface-subtle: #f3f3f0;
+  --ht-surface-hover: #efefeb;
+
+  /* Ink Hierarchy */
+  --ht-ink: #141518;
+  --ht-ink-secondary: #5e626b;
+  --ht-ink-muted: #969aa3;
+
+  /* Signature HuTao Vermilion Accent (derived from fire_logo.png) */
+  --ht-accent: #e14c2e;
+  --ht-accent-hover: #c93d20;
+  --ht-accent-soft: #fef1ee;
+  --ht-accent-border: rgba(225, 76, 46, 0.22);
+
+  /* Preserved Transaction Semantic Colors (User Specified) */
+  --ht-money-expense: #e8807b;
+  --ht-money-expense-bg: rgb(252, 232, 231);
+
+  --ht-money-income: #6cdfb7;
+  --ht-money-income-bg: rgb(221, 240, 233);
+
+  --ht-money-transfer: #6d59fe;
+  --ht-money-transfer-bg: rgb(224, 220, 248);
+
+  --ht-money-repay: #4ca4ff;
+  --ht-money-repay-bg: rgb(220, 234, 246);
+
+  /* Architectural Hairlines & Soft Elevation */
+  --ht-line: rgba(20, 21, 24, 0.08);
+  --ht-line-strong: rgba(20, 21, 24, 0.14);
+  --ht-shadow-xs: 0 1px 2px rgba(20, 21, 24, 0.04);
+  --ht-shadow-card: 0 1px 2px rgba(20, 21, 24, 0.03), 0 8px 24px rgba(20, 21, 24, 0.035);
+  --ht-shadow-float: 0 16px 40px rgba(20, 21, 24, 0.1);
+
+  /* Radii */
+  --ht-radius-sm: 8px;
+  --ht-radius-md: 12px;
+  --ht-radius-lg: 16px;
+  --ht-radius-xl: 20px;
+  --ht-radius-pill: 999px;
+
+  /* Typography */
+  --ht-font-sans: "NotoSansSC-Medium", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  --ht-font-bold: "NotoSansSC-Bold", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  --ht-font-num: "HarmonyOS_Sans_Naskh_Arabic_UI_Bold", "SF Pro Display", "Inter", system-ui, sans-serif;
+
+  /* Layout Metrics */
+  --ht-topbar-height: 64px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--ht-canvas);
+  color: var(--ht-ink);
+  font-family: var(--ht-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.tnum {
+  font-family: var(--ht-font-num);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(20, 21, 24, 0.14);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 21, 24, 0.28);
+}
