@@ -57,8 +57,8 @@
 </template>
 <script setup lang="ts">
 import { ref } from "vue";
-import { recordList } from "./recordData.ts";
-import { logoSpace, walletSpace } from "@/config.ts";
+import { recordList } from "./recordData";
+import { logoSpace, walletSpace } from "@/config";
 const size = ref(logoSpace);
 const walletSize = ref(walletSpace);
 //我的资产列表最大尺寸 - 最多展示两行

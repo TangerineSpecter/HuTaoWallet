@@ -4,9 +4,9 @@ import axios from 'axios'
  * 数据请求相关配置
  */
 const api = axios.create({
-    baseURL: import.meta.baseUrl,
+    baseURL: '/api/v1',
     headers: {
-        'Content-Type': 'application/json,charset=UTF-8'
+        'Content-Type': 'application/json'
     },
     // `withCredentials` 表示跨域请求时是否需要使用凭证
     withCredentials: true,

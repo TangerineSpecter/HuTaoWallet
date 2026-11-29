@@ -24,8 +24,8 @@
 </template>
 <script setup lang="ts">
 import { ref } from "vue";
-import { utils } from "@/utils/utils.ts";
-import { logoSpace } from "@/config.ts";
+import { utils } from "@/utils/utils";
+import { logoSpace } from "@/config";
 
 const size = ref(logoSpace);
 //我的资产列表最大尺寸 - 最多展示两行

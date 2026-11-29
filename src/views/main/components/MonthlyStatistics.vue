@@ -5,7 +5,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from "vue";
 import * as echarts from "echarts";
-import { utils } from "@/utils/utils.ts";
+import { utils } from "@/utils/utils";
 
 const chartContainer = ref();
 let chartDom: any;

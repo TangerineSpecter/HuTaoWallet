@@ -15,8 +15,6 @@ import 'element-plus/dist/index.css'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 //引入图标
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
-//引入mock
-import './mock/index.ts'
 //引入pinia状态管理
 import {createPinia} from 'pinia'
 //日历组件

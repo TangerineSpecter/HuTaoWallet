@@ -1,1 +1,1 @@
-import Mock from 'mockjs'
+export const isMockMode = import.meta.env.MODE === 'mock'

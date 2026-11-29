@@ -63,7 +63,7 @@
   </el-row>
 </template>
 <script setup lang="ts">
-import { utils } from "@/utils/utils.ts";
+import { utils } from "@/utils/utils";
 import { CaretBottom, CaretTop } from "@element-plus/icons-vue";
 
 const money = utils.formatMoney(14950.88);

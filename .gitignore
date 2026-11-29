@@ -9,8 +9,10 @@ lerna-debug.log*
 
 node_modules
 dist
+/dist-mock/
 dist-ssr
 *.local
+/server/data/
 
 # Editor directories and files
 .vscode/*

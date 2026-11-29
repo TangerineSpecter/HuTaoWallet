@@ -1,4 +1,4 @@
-import { utils } from "@/utils/utils.ts";
+import { utils } from "@/utils/utils";
 
 interface IRecordList {
     date: string;//日期

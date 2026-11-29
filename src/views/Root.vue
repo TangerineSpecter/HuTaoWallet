@@ -4,11 +4,11 @@
       <el-header>
         <HeaderView />
       </el-header>
-      <el-container>
+      <el-container class="workspace">
         <el-aside class="aside">
           <MenuView />
         </el-aside>
-        <el-main class="main-box">
+        <el-main :key="$route.path" class="main-box">
           <router-view />
         </el-main>
       </el-container>
@@ -53,6 +53,7 @@ piniaStoreA.setName("set name")
   left: 0;
   overflow-y: hidden;
   box-shadow: var(--el-box-shadow);
+  font-family: system-ui, sans-serif;
 }
 
 .aside {
@@ -70,7 +71,41 @@ piniaStoreA.setName("set name")
 }
 
 .main-box {
-  // height: calc(100% - 60px);
   background: var(--el-bg-color-page);
+}
+
+@media (max-width: 700px) {
+  .common-layout {
+    min-height: 0;
+    width: 100%;
+  }
+
+  .common-layout > .el-container {
+    height: 100dvh;
+  }
+
+  .el-header {
+    height: auto;
+    padding: 0 16px;
+  }
+
+  .workspace {
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    height: auto;
+  }
+
+  .aside {
+    order: 1;
+    height: auto;
+    width: 100%;
+    overflow: visible;
+  }
+
+  .main-box {
+    min-height: 0;
+    padding: 16px;
+  }
 }
 </style>

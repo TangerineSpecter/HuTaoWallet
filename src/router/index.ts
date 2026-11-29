@@ -1,10 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import MainView from '@/views/main/index.vue'
-import CreditCardView from '@/views/creditCard/index.vue'
-import PieChartView from '@/views/pieChart/index.vue'
-import SettingView from '@/views/setting/index.vue'
-import BudgetView from '@/views/budget/index.vue'
-import PeriodView from '@/views/period/index.vue'
+import ApiPending from '@/components/ApiPending.vue'
+import { isMockMode } from '@/mock'
 
 // 2. 定义一些路由
 // 每个路由都需要映射到一个组件。
@@ -17,32 +13,32 @@ const routes = [
             {
                 path: '/main',
                 name: 'main',
-                component: MainView
+                component: isMockMode ? () => import('@/views/main/index.vue') : ApiPending
             },
             {
                 path: '/budget',
                 name: 'budget',
-                component: BudgetView
+                component: isMockMode ? () => import('@/views/budget/index.vue') : ApiPending
             },
             {
                 path: '/period',
                 name: 'period',
-                component: PeriodView
+                component: isMockMode ? () => import('@/views/period/index.vue') : ApiPending
             },
             {
                 path: '/credit-card',
                 name: 'creditCard',
-                component: CreditCardView
+                component: isMockMode ? () => import('@/views/creditCard/index.vue') : ApiPending
             },
             {
                 path: '/pie-chart',
                 name: 'pieChart',
-                component: PieChartView
+                component: isMockMode ? () => import('@/views/pieChart/index.vue') : ApiPending
             },
             {
                 path: '/setting',
                 name: 'setting',
-                component: SettingView
+                component: isMockMode ? () => import('@/views/setting/index.vue') : ApiPending
             }
         ]
     }

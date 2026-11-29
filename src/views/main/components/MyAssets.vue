@@ -25,8 +25,8 @@
 <script setup lang="ts">
 import { ArrowRightBold } from "@element-plus/icons-vue";
 import { ref } from "vue";
-import { assetsList } from "./assetsData.ts";
-import { logoSpace, walletSpace } from "@/config.ts";
+import { assetsList } from "./assetsData";
+import { logoSpace, walletSpace } from "@/config";
 const size = ref(logoSpace);
 const walletSize = ref(walletSpace);
 //我的资产列表最大尺寸 - 最多展示两行
