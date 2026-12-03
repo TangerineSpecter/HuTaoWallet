@@ -2,6 +2,8 @@ const text = { type: 'string', maxLength: 2000 }
 const name = { type: 'string', minLength: 1, maxLength: 200 }
 const currency = { type: 'string', pattern: '^[A-Z]{3}$' }
 const date = { type: 'string', format: 'date' }
+const month = { type: 'string', pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
+const monthDay = { type: 'integer', minimum: 1, maximum: 31 }
 const money = { type: 'number', minimum: -1e12, maximum: 1e12 }
 const positiveMoney = { ...money, exclusiveMinimum: 0 }
 const bool = { type: 'boolean' }
@@ -24,7 +26,10 @@ const record = object({
   name, remark: { type: 'string' }, account: name, toAccount: name, debtAccount: name,
   amount: positiveMoney, currency, originalAmount: positiveMoney, originalCurrency: currency,
   type: choices(0, 1, 2, 3), icon: name,
-}, ['subCategory', 'tags', 'toAccount', 'debtAccount', 'originalAmount', 'originalCurrency'])
+  occurrence: { type: 'string', minLength: 1, maxLength: 240 },
+  repaymentRequestedCents: { type: 'integer', minimum: 0, maximum: 2e14 },
+  balanceEffects: { ...list(object({ accountId: name, cents: { type: 'integer', minimum: -2e14, maximum: 2e14 } })), minItems: 1, maxItems: 2 },
+}, ['subCategory', 'tags', 'toAccount', 'debtAccount', 'originalAmount', 'originalCurrency', 'occurrence', 'balanceEffects', 'repaymentRequestedCents'])
 
 export const resourceSchemas = {
   books: list(object({ id: name, name, description: text, currency })),
@@ -36,7 +41,7 @@ export const resourceSchemas = {
       ...account, type: choices('电子钱包', '储蓄卡', '充值账户', '理财账户'),
       category: choices('资金账户', '充值账户', '理财账户'), money: text,
     }, ['money'])),
-    debts: list(object({ ...account, category: choices('信用账户') })),
+    debts: list(object({ ...account, category: choices('信用账户'), repayDay: monthDay, repayTrackedOn: date }, ['repayDay', 'repayTrackedOn'])),
   }),
   reminders: list(object({
     id: name, bank: name, icon: name, statementLabel: text, dueLabel: text,
@@ -44,17 +49,19 @@ export const resourceSchemas = {
   })),
   'periodic-rules': list(object({
     id: name, name, kind: choices('收入', '支出'), category: name, account: name,
-    amount: positiveMoney, day: { type: 'integer', minimum: 1, maximum: 31 },
-    active: bool, iconSvg: name,
-  })),
+    amount: positiveMoney, day: monthDay,
+    active: bool, iconSvg: name, book: name, autoPost: bool, startsOn: date, processedThrough: month,
+  }, ['book', 'autoPost', 'startsOn', 'processedThrough'])),
   budgets: object({
     monthly: { ...money, minimum: 0 },
     categories: { type: 'object', additionalProperties: { ...money, minimum: 0 } },
   }),
   settings: object({
     currentBook: name, baseCurrency: currency, weekStart: choices('周一', '周日'),
-    billReminder: bool, budgetReminder: bool,
-  }),
+    billReminder: bool, budgetReminder: bool, desktopReminders: bool,
+    dismissedReminders: { ...list({ type: 'string', maxLength: 240 }), uniqueItems: true },
+    skippedOccurrences: { ...list({ type: 'string', maxLength: 240 }), uniqueItems: true },
+  }, ['dismissedReminders', 'skippedOccurrences', 'desktopReminders']),
   'rate-overrides': {
     type: 'object',
     propertyNames: { pattern: '^(?!CNY)[A-Z]{3}$' },
@@ -83,3 +90,7 @@ export const patchSchema = {
   ],
 }
 export const resetSchema = object({ revision: revisionSchema, confirm: choices('RESET') })
+
+const backupResources = object(resourceSchemas)
+export const backupRestoreSchema = object({ revision: revisionSchema, version: choices(1), resources: backupResources })
+export const backupFileSchema = object({ version: choices(1), exportedAt: { type: 'string', format: 'date-time' }, resources: backupResources })

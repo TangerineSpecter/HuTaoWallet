@@ -90,6 +90,10 @@
                 原币 {{ tx.originalAmount.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) }} {{ tx.originalCurrency }}
               </div>
             </div>
+            <div class="tx-actions">
+              <button type="button" :aria-label="`编辑 ${tx.name}`" @click="ledger.openTransactionEdit(tx)">编辑</button>
+              <button type="button" :aria-label="`删除 ${tx.name}`" @click="requestDelete(tx)">删除</button>
+            </div>
           </li>
         </ul>
       </div>
@@ -101,16 +105,41 @@
         立即记一笔
       </button>
     </div>
+    <WalletDialog v-if="deleting" title="删除流水" @dismiss="deleting = null">
+      <div class="wallet-fields">
+        <p class="wallet-dialog-note">删除「{{ deleting.name }}」并撤回此笔流水的账户余额变动？</p>
+        <p v-if="!deleting.balanceEffects" class="wallet-dialog-note">旧流水的余额变动按当前汇率和原币金额计算。</p>
+        <p v-if="deleteError" class="wallet-dialog-error" role="alert">{{ deleteError }}</p>
+        <div class="wallet-dialog-actions">
+          <button class="ht-btn" type="button" @click="deleting = null">取消</button>
+          <button class="ht-btn wallet-primary" type="button" @click="confirmDelete">删除流水</button>
+        </div>
+      </div>
+    </WalletDialog>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Close } from "@icon-park/vue-next";
+import WalletDialog from "@/components/wallet/WalletDialog.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { useLedgerStore, type LedgerTransaction, type RecordType } from "@/store/ledger";
 
 const ledger = useLedgerStore();
+const deleting = ref<LedgerTransaction | null>(null);
+const deleteError = ref("");
+
+function requestDelete(tx: LedgerTransaction) {
+  deleteError.value = "";
+  deleting.value = tx;
+}
+
+function confirmDelete() {
+  if (!deleting.value) return;
+  if (ledger.deleteTransaction(deleting.value.id)) deleting.value = null;
+  else deleteError.value = "无法撤回该流水的余额变动，请核对账户及汇率。";
+}
 
 type FilterValue = "all" | "0" | "1" | "2" | "3";
 const activeFilter = ref<FilterValue>("all");
@@ -208,6 +237,34 @@ function amountPrefix(type: RecordType) {
 </script>
 
 <style scoped lang="scss">
+.tx-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.tx-actions button {
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ht-ink-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tx-actions button:hover, .tx-actions button:focus-visible {
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink);
+}
+
+@media (max-width: 540px) {
+  .tx-row > .tx-actions { grid-column: 2 / -1; }
+  .tx-list .tx-row { grid-template-columns: 36px minmax(0, 1fr) auto; }
+}
+
 .record-module {
   display: flex;
   flex-direction: column;
@@ -343,7 +400,7 @@ function amountPrefix(type: RecordType) {
 
 .tx-row {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 9px 4px;

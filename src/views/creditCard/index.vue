@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { Check, Down } from "@icon-park/vue-next";
 import WalletPage from "@/components/wallet/WalletPage.vue";
@@ -347,9 +348,7 @@ onUnmounted(() => {
                     class="ht-icon-box"
                     :class="account.category === '信用账户' ? 'ht-icon-box--expense' : ''"
                   >
-                    <svg class="ht-svg" aria-hidden="true">
-                      <use :xlink:href="account.path" />
-                    </svg>
+                    <AccountIcon class="ht-svg" :icon="account.path" />
                   </span>
                   <div>
                     <div class="ht-row__title">

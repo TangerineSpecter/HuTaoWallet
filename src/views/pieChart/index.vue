@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { walletToday } from "@/utils/walletDate";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import * as echarts from "echarts";
@@ -1468,9 +1469,7 @@ onUnmounted(() => {
           <li v-for="ch in channelDistribution" :key="ch.name" class="ht-row">
             <div class="ht-row__identity">
               <span class="ht-icon-box">
-                <svg class="ht-svg" aria-hidden="true">
-                  <use :xlink:href="ch.path" />
-                </svg>
+                <AccountIcon class="ht-svg" :icon="ch.path" />
               </span>
               <div>
                 <div class="ht-row__title">

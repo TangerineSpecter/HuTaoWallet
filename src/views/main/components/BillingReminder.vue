@@ -13,16 +13,14 @@
 
     <ul class="reminder-list">
       <li
-        v-for="item in ledger.reminders"
+        v-for="item in ledger.currentReminders"
         :key="item.id"
         class="reminder-row"
         :class="{ 'is-paid': item.paid, 'is-urgent': item.urgent && !item.paid }"
       >
         <div class="reminder-row__top">
           <span class="bank-badge">
-            <svg class="bank-svg" aria-hidden="true">
-              <use :xlink:href="item.icon" />
-            </svg>
+            <AccountIcon class="bank-svg" :icon="item.icon" />
           </span>
 
           <div class="reminder-row__info">
@@ -35,7 +33,7 @@
                   'due-chip--done': item.paid,
                 }"
               >
-                {{ item.paid ? "已还款" : item.urgencyText }}
+                {{ item.paid ? "已处理" : item.urgencyText }}
               </span>
             </div>
             <div class="bank-sub">{{ item.statementLabel }} · {{ item.dueLabel }}</div>
@@ -43,7 +41,10 @@
         </div>
 
         <div class="reminder-row__bottom">
-          <span class="repay-amount tnum">{{ formatMoney(item.amount) }}</span>
+          <span class="repay-amount tnum">{{ item.currency ? ledger.formatCurrency(item.amount, item.currency) : formatMoney(item.amount) }}</span>
+          <div class="reminder-actions">
+          <button v-if="item.creditAccount && !item.paid" type="button" class="ack-btn" @click="openRepayment(item)">记还款</button>
+          <button v-if="item.ruleId && !item.paid" type="button" class="ack-btn" @click="openOccurrence(item)">入账</button>
           <button
             type="button"
             class="ack-btn"
@@ -51,29 +52,45 @@
             @click="ledger.toggleReminderPaid(item.id)"
           >
             <Check v-if="item.paid" theme="outline" size="12" :stroke-width="3.8" />
-            <span>{{ item.paid ? "已完成" : "标为已还" }}</span>
+            <span>{{ item.paid ? "恢复提醒" : "标为已处理" }}</span>
           </button>
+          </div>
         </div>
       </li>
     </ul>
+    <p v-if="!ledger.currentReminders.length" class="reminder-empty">
+      {{ ledger.billReminder ? "暂无到期提醒。可在账户设置中为信用账户填写每月还款日。" : "到期提醒已关闭。" }}
+    </p>
   </section>
 </template>
 
 <script setup lang="ts">
+import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { computed } from "vue";
 import { Right, Check } from "@icon-park/vue-next";
-import { useLedgerStore } from "@/store/ledger";
+import { useLedgerStore, type LedgerReminder } from "@/store/ledger";
 import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
 const { formatMoney } = utils;
 
 const pendingCount = computed(
-  () => ledger.reminders.filter((item) => !item.paid).length
+  () => ledger.currentReminders.filter((item) => !item.paid).length
 );
+function openRepayment(item: LedgerReminder) {
+  if (!item.creditAccount) return;
+  ledger.openRecordModal({ type: 3, debtAccount: item.creditAccount, amount: item.amount, currency: item.currency, date: ledger.today });
+}
+function openOccurrence(item: LedgerReminder) {
+  const date = item.dueLabel < ledger.today ? item.dueLabel : ledger.today;
+  if (item.ruleId) ledger.openRuleOccurrence(item.ruleId, item.occurrenceMonth, date);
+}
 </script>
 
 <style scoped lang="scss">
+.reminder-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.reminder-empty { color: var(--ht-ink-secondary); font-size: 13px; line-height: 1.5; margin: 0; }
+
 .panel {
   background: var(--ht-surface);
   border: 1px solid var(--ht-line);

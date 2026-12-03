@@ -116,3 +116,32 @@ textarea {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(20, 21, 24, 0.28);
 }
+
+.ht-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid var(--ht-line);
+  border-radius: 9px;
+  background: var(--ht-surface);
+  color: var(--ht-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--ht-accent-border);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ht-accent);
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+}

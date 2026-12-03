@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3'
 import type { FastifyInstance } from 'fastify'
-import { patchSchema, resetSchema, resourceSchemas } from './walletSchemas.js'
+import { backupRestoreSchema, patchSchema, resetSchema, resourceSchemas } from './walletSchemas.js'
+
+import { runPeriodicRules, shanghaiToday, type PeriodicRule } from './walletSchedule.js'
 
 const prefix = '/api/v1'
 const defaultBook = '默认账本'
@@ -113,6 +115,7 @@ interface Named { id: string; name: string }
 interface RecordLink {
   id: string; book: string; account: string; type: number; tags?: string[]
   toAccount?: string; debtAccount?: string; originalAmount?: number; originalCurrency?: string
+  occurrence?: string; balanceEffects?: Array<{ accountId: string }>
 }
 
 interface RecordChanges {
@@ -146,6 +149,11 @@ function validateLinks(resources: Resources) {
     }
   }
   if (new Set(records.map(record => record.id)).size !== records.length) return '记录 ID 已存在'
+  const occurrences = records.flatMap(record => record.occurrence ? [record.occurrence] : [])
+  if (new Set(occurrences).size !== occurrences.length) return '本期周期账单已入账'
+  const rules = resources['periodic-rules'] as PeriodicRule[]
+  if (new Set(rules.map(rule => rule.id)).size !== rules.length) return '周期规则 ID 已存在'
+  const accountIds = new Set([...assets, ...debts].map(account => account.id))
   const bookNames = new Set(books.map(book => book.name))
   const tagNames = new Set(tags.map(tag => tag.name))
   const assetNames = new Set(assets.map(account => account.name))
@@ -153,7 +161,13 @@ function validateLinks(resources: Resources) {
   const currentBook = (resources.settings as { currentBook: string }).currentBook
   if (!bookNames.has(currentBook)) return '当前账本不存在'
   if (Object.keys(resources.categories as object).some(book => !bookNames.has(book))) return '分类所在账本不存在'
+  for (const rule of rules) {
+    if (rule.book && !bookNames.has(rule.book)) return '周期规则所在账本不存在'
+    if (rule.autoPost && (!rule.startsOn || !rule.book || (!assetNames.has(rule.account) && !debtNames.has(rule.account)))) return '自动入账规则缺少有效账本、账户或开始日期'
+  }
   for (const record of records) {
+    if (record.balanceEffects && (record.balanceEffects.some(effect => !accountIds.has(effect.accountId)) ||
+      new Set(record.balanceEffects.map(effect => effect.accountId)).size !== record.balanceEffects.length)) return '余额变动关联账户无效'
     if (!bookNames.has(record.book)) return '记录所在账本不存在'
     if (!assetNames.has(record.account) && !debtNames.has(record.account)) return '记录账户不存在'
     if (record.tags?.some(tag => !tagNames.has(tag))) return '记录标签不存在'
@@ -215,7 +229,44 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
     return true
   })
 
-  app.get(`${prefix}/wallet`, async (_request, reply) => reply.header('Cache-Control', 'no-store').send(read()))
+  const postDue = sqlite.transaction(() => {
+    const current = read()
+    const resources = current.resources
+    const rules = resources['periodic-rules'] as PeriodicRule[]
+    if (!rules.some(rule => rule.active && rule.autoPost)) return
+    type Accounts = Parameters<typeof runPeriodicRules>[2]
+    const { assets, debts } = resources.accounts as { assets: Accounts; debts: Accounts }
+    const records = resources.records as Parameters<typeof runPeriodicRules>[1]
+    const settings = resources.settings as { currentBook: string; skippedOccurrences?: string[] }
+    const result = runPeriodicRules(rules, records, [...assets, ...debts], settings.currentBook, shanghaiToday(), settings.skippedOccurrences)
+    if (!result.changed) return
+    save('periodic-rules', result.rules)
+    if (result.posted.length) {
+      save('records', [...result.posted, ...records].sort((left, right) => right.date.localeCompare(left.date)))
+      save('accounts', { assets: result.accounts.slice(0, assets.length), debts: result.accounts.slice(assets.length) })
+    }
+    advanceVersion.run()
+  })
+  function tick() {
+    try {
+      postDue.immediate()
+    } catch (error) {
+      app.log.error({ err: error }, '周期账单自动入账失败')
+    }
+  }
+  let schedule: NodeJS.Timeout | undefined
+  app.addHook('onReady', async () => {
+    tick()
+    schedule = setInterval(tick, 60_000).unref()
+  })
+  app.addHook('preClose', async () => clearInterval(schedule))
+
+  app.get(`${prefix}/wallet`, async (request, reply) => {
+    const etag = `"wallet-${getVersion.get()!.revision}"`
+    reply.header('Cache-Control', 'no-store').header('ETag', etag)
+    if (request.headers['if-none-match'] === etag) return reply.code(304).send()
+    return read()
+  })
   for (const name of Object.keys(resourceSchemas) as Resource[]) {
     app.get(`${prefix}/${name}`, async (_request, reply) => {
       const { resources, revision } = read()
@@ -229,6 +280,15 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
       if (result.conflict) return reply.code(409).send({ message: '数据已更新，请载入最新数据后再修改' })
       if (result.message) return reply.code(422).send({ message: result.message })
       return result
+    },
+  )
+  app.post<{ Body: { revision: number; version: 1; resources: Resources } }>(
+    `${prefix}/wallet/restore`, { bodyLimit: 32 * 1024 * 1024, schema: { body: backupRestoreSchema } },
+    async ({ body }, reply) => {
+      const result = update.immediate(body.revision, body.resources)
+      if (result.conflict) return reply.code(409).send({ message: '账本已更新，请载入最新数据后再恢复' })
+      if (result.message) return reply.code(422).send({ message: result.message })
+      return read()
     },
   )
   app.post<{ Body: { revision: number; confirm: 'RESET' } }>(

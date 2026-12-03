@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import api from "@/api/api";
 import { isMockMode } from "@/mock";
+import { daysUntil, monthlyDueDate, runPeriodicRules, shiftMonth, type PeriodicRule } from "../../server/src/walletSchedule";
 import { walletToday } from "@/utils/walletDate";
 import { billingRules } from "@/views/walletDemoData";
 import { allAccountIconPresets } from "@/components/wallet/accountIcons";
@@ -30,7 +31,12 @@ export interface LedgerTransaction {
   originalCurrency?: CurrencyCode;
   type: RecordType;
   icon: string;
+  occurrence?: string;
+  balanceEffects?: BalanceEffect[];
+  repaymentRequestedCents?: number;
 }
+
+interface BalanceEffect { accountId: string; cents: number }
 
 export interface LedgerTag {
   id: string;
@@ -59,6 +65,8 @@ export interface DebtAccount {
   remark: string;
   path: string;
   category: "信用账户";
+  repayDay?: number;
+  repayTrackedOn?: string;
   balance: number;
   currency: CurrencyCode;
 }
@@ -73,6 +81,10 @@ export interface LedgerReminder {
   urgent: boolean;
   amount: number;
   paid: boolean;
+  currency?: CurrencyCode;
+  creditAccount?: string;
+  ruleId?: string;
+  occurrenceMonth?: string;
 }
 
 export interface QuickTemplate {
@@ -904,6 +916,7 @@ export const useLedgerStore = defineStore("ledger", () => {
   const weekStart = ref<"周一" | "周日">("周一");
   const billReminder = ref(true);
   const budgetReminder = ref(true);
+  const desktopReminders = ref(false);
   const marketRates = ref<MarketRates>({ source: "Frankfurter", syncedAt: null, rates: [] });
   const rateOverrides = ref<Record<string, { rateToCny: number; updatedAt: string }>>({});
   const ratesLoading = ref(false);
@@ -1029,7 +1042,8 @@ export const useLedgerStore = defineStore("ledger", () => {
     { id: "book-3", name: "宠物专项", description: "主粮零食、猫砂用品与医疗护理记录", currency: "CNY" },
   ]);
   const currentBook = ref("默认账本");
-  const currentMonth = computed(() => walletToday().slice(0, 7));
+  const today = ref(walletToday());
+  const currentMonth = computed(() => today.value.slice(0, 7));
   const books = computed(() => bookList.value.map((b) => b.name));
   const currentBookMeta = computed(
     () => bookList.value.find((b) => b.name === currentBook.value) || bookList.value[0]
@@ -1058,7 +1072,7 @@ export const useLedgerStore = defineStore("ledger", () => {
   const calendarMonth = ref(todayMonth);
   const selectedYearMonth = ref<string | null>(null);
   const recordModalOpen = ref(false);
-  const recordPreset = ref<(Partial<LedgerTransaction> & { requirePresetAccount?: boolean }) | null>(null);
+  const recordPreset = ref<(Partial<LedgerTransaction> & { requirePresetAccount?: boolean; editId?: string }) | null>(null);
   const sidebarCollapsed = ref(false);
 
   const transactions = ref<LedgerTransaction[]>([...initialTransactions]);
@@ -1073,18 +1087,83 @@ export const useLedgerStore = defineStore("ledger", () => {
   }
   const reminders = ref<LedgerReminder[]>([...initialReminders]);
   const tags = ref<LedgerTag[]>(initialTags.map((t) => ({ ...t })));
-  const categoryLimits = ref<Record<string, number>>({
+  const categoryLimits = ref<Record<string, number>>(Object.assign(Object.create(null), {
     住房: 3500, 餐饮: 1800, 娱乐: 600, 宠物: 500, 日用品: 800, 交通: 500, 通信: 300,
-  });
+  }));
   const ruleIcons: Record<string, string> = {
     住房: "#icon-chuang", 通信: "#icon-WiFi", 工资: "#icon-chongqianbao", 娱乐: "#icon-youxi", 运动: "#cat-sport",
   };
-  const periodicRules = ref<Array<{
-    id: string; name: string; kind: "支出" | "收入"; category: string; account: string;
-    day: number; amount: number; active: boolean; iconSvg: string;
-  }>>(billingRules.map(({ icon, ...rule }, idx) => ({
+  const periodicRules = ref<PeriodicRule[]>(billingRules.map(({ icon, ...rule }, idx) => ({
     ...rule, id: `rule-${idx + 1}`, iconSvg: ruleIcons[rule.category] || "#icon-duizhangdan",
   })));
+  const dismissedReminders = ref<string[]>([]);
+  const skippedOccurrences = ref<string[]>([]);
+  const bookedOccurrences = computed(() => new Set(transactions.value.flatMap(tx => tx.occurrence ? [tx.occurrence] : [])));
+  const currentReminders = computed<LedgerReminder[]>(() => {
+    if (!billReminder.value) return [];
+    const month = currentMonth.value;
+    const rows: Array<LedgerReminder & { due: string }> = [];
+    function append(id: string, name: string, icon: string, due: string, amount: number, currency: string,
+      label: string, action: Pick<LedgerReminder, "creditAccount" | "ruleId" | "occurrenceMonth">) {
+      const days = daysUntil(today.value, due);
+      const paid = dismissedReminders.value.includes(id);
+      rows.push({
+        id, bank: name, icon, due, dueLabel: due, statementLabel: label, amount, currency, ...action,
+        urgent: days <= 0,
+        urgencyText: days < 0 ? `逾期 ${-days} 天` : days === 0 ? "今日到期" : "明日到期",
+        paid,
+      });
+      return !paid;
+    }
+    function upcomingDates(day: number, since?: string) {
+      const dates = [];
+      for (let period = since?.slice(0, 7) ?? month; period <= shiftMonth(month, 1); period = shiftMonth(period, 1)) {
+        const due = monthlyDueDate(period, day);
+        if ((!since || due >= since) && daysUntil(today.value, due) <= 1) dates.push({ period, due });
+      }
+      return dates;
+    }
+    for (const account of debtAccounts.value) {
+      if (!account.repayDay || account.balance <= 0) continue;
+      const newCharges = transactions.value.flatMap(tx => {
+        const cents = tx.balanceEffects?.find(effect => effect.accountId === account.id)?.cents;
+        return cents && cents > 0 ? [{ date: tx.date, cents }] : [];
+      });
+      for (const { period, due } of upcomingDates(account.repayDay, account.repayTrackedOn)) {
+        const laterCharges = newCharges.reduce((sum, charge) => charge.date > due ? sum + charge.cents : sum, 0);
+        const amount = (Math.round(account.balance * 100) - laterCharges) / 100;
+        if (amount <= 0) continue;
+        if (append(`credit/${account.id}/${period}`, account.name, account.path, due, amount, account.currency,
+          "信用账户还款", { creditAccount: account.name })) break;
+      }
+    }
+    for (const rule of periodicRules.value) {
+      if (!rule.active || rule.kind !== "支出") continue;
+      const account = [...accounts.value, ...debtAccounts.value].find(item => item.name === rule.account);
+      if (!account) continue;
+      for (const { period, due } of upcomingDates(rule.day, rule.startsOn)) {
+        const occurrence = `${rule.id}/${period}`;
+        if (bookedOccurrences.value.has(occurrence) || (rule.processedThrough && period <= rule.processedThrough) ||
+          skippedOccurrences.value.includes(occurrence)) continue;
+        if (append(`period/${occurrence}`, rule.name, rule.iconSvg, due, rule.amount, account.currency,
+          "周期账单", { ruleId: rule.id, occurrenceMonth: period })) break;
+      }
+    }
+    return [...rows.sort((a, b) => Number(a.paid) - Number(b.paid) || a.due.localeCompare(b.due)), ...reminders.value];
+  });
+
+  function refreshWalletDay() {
+    today.value = walletToday();
+    if (!isMockMode) return;
+    const allAccounts = [...accounts.value, ...debtAccounts.value];
+    const result = runPeriodicRules(periodicRules.value, transactions.value, allAccounts, currentBook.value, today.value, skippedOccurrences.value);
+    if (result.changed) {
+      periodicRules.value = result.rules;
+      const balanceById = new Map(result.accounts.map(account => [account.id, account.balance]));
+      for (const account of allAccounts) account.balance = balanceById.get(account.id)!;
+      transactions.value = [...result.posted, ...transactions.value].sort((a, b) => b.date.localeCompare(a.date));
+    }
+  }
   const demoCleared = ref(false);
   const showDemoTrends = computed(() => isMockMode && !demoCleared.value);
 
@@ -1101,6 +1180,8 @@ export const useLedgerStore = defineStore("ledger", () => {
       settings: {
         currentBook: currentBook.value, baseCurrency: baseCurrency.value,
         weekStart: weekStart.value, billReminder: billReminder.value, budgetReminder: budgetReminder.value,
+        dismissedReminders: dismissedReminders.value, skippedOccurrences: skippedOccurrences.value,
+        desktopReminders: desktopReminders.value,
       },
       "rate-overrides": rateOverrides.value,
     };
@@ -1108,25 +1189,24 @@ export const useLedgerStore = defineStore("ledger", () => {
 
   type Resources = ReturnType<typeof walletResources>;
   type Snapshot = { revision: number; resources: Resources };
+  type Backup = { version: 1; exportedAt: string; resources: Resources };
   type ResourceKey = keyof Resources;
 
   function applyResources(data: Resources) {
     const { settings, budgets } = data;
-    bookList.value = data.books;
-    categoryByBook.value = Object.assign(Object.create(null), data.categories);
+    const categories: Record<string, CategoryMeta[]> = Object.assign(Object.create(null), data.categories);
     for (const book of data.books) {
-      if (!Object.prototype.hasOwnProperty.call(categoryByBook.value, book.name)) {
-        categoryByBook.value[book.name] = cloneCategoryList(categoryMetaList);
-      } else {
-        // Upgraded databases may contain only the categories that were previously configured.
-        const list = categoryByBook.value[book.name];
-        for (const type of [0, 1, 2, 3]) {
-          if (!list.some((item) => item.type === type)) {
-            list.push(...cloneCategoryList(categoryMetaList.filter((item) => item.type === type)));
-          }
+      const list = categories[book.name] ? [...categories[book.name]] : [];
+      // Upgraded databases may contain only the categories that were previously configured.
+      for (const type of [0, 1, 2, 3]) {
+        if (!list.some(item => item.type === type)) {
+          list.push(...cloneCategoryList(categoryMetaList.filter(item => item.type === type)));
         }
       }
+      categories[book.name] = list;
     }
+    bookList.value = data.books;
+    categoryByBook.value = categories;
     tags.value = data.tags;
     transactions.value = data.records;
     accounts.value = data.accounts.assets;
@@ -1134,12 +1214,15 @@ export const useLedgerStore = defineStore("ledger", () => {
     reminders.value = data.reminders;
     periodicRules.value = data["periodic-rules"];
     monthlyBudget.value = budgets.monthly;
-    categoryLimits.value = budgets.categories;
+    categoryLimits.value = Object.assign(Object.create(null), budgets.categories);
     currentBook.value = settings.currentBook;
     baseCurrency.value = settings.baseCurrency;
     weekStart.value = settings.weekStart;
     billReminder.value = settings.billReminder;
     budgetReminder.value = settings.budgetReminder;
+    desktopReminders.value = settings.desktopReminders ?? false;
+    dismissedReminders.value = settings.dismissedReminders ?? [];
+    skippedOccurrences.value = settings.skippedOccurrences ?? [];
     rateOverrides.value = data["rate-overrides"];
   }
 
@@ -1180,6 +1263,83 @@ export const useLedgerStore = defineStore("ledger", () => {
       walletError.value = errorMessage(error, "暂时无法读取账本，请重试");
     } finally {
       loadingWallet.value = false;
+    }
+  }
+
+  async function refreshScheduledWallet() {
+    refreshWalletDay();
+    if (isMockMode || !walletReady.value || loadingWallet.value || savingWallet.value || resettingWallet.value || walletError.value) return;
+    if (Object.entries(captureResources()).some(([key, value]) => saved[key as ResourceKey] !== value)) return;
+    const startRevision = revision;
+    try {
+      const response = await api.get<Snapshot>("/wallet", {
+        timeout: 8000,
+        headers: { "If-None-Match": `"wallet-${startRevision}"` },
+        validateStatus: status => status === 200 || status === 304,
+      });
+      if (response.status === 304) return;
+      const { data } = response;
+      if (data.revision > startRevision && revision === startRevision && !savingWallet.value &&
+        !resettingWallet.value && !loadingWallet.value && !walletError.value &&
+        Object.entries(captureResources()).every(([key, value]) => saved[key as ResourceKey] === value)) {
+        applySnapshot(data);
+      }
+    } catch {
+      // Background polling retries at the next interval.
+    }
+  }
+
+  function createBackup(): Backup {
+    const resources = JSON.parse(JSON.stringify(walletResources())) as Resources;
+    resources.records = resources.records.map(tx => ({
+      ...tx, book: tx.book ?? "默认账本", currency: tx.currency ?? "CNY",
+    }));
+    return { version: 1, exportedAt: new Date().toISOString(), resources };
+  }
+
+  async function verifiedBackup(file: unknown): Promise<Backup> {
+    const { validateBackupFile } = await import("@/store/walletBackup");
+    if (!validateBackupFile(file)) throw new Error("请使用胡桃钱包导出的有效 JSON 备份。");
+    const backup = file as Backup;
+    if (!backup.resources.books.some(book => book.name === backup.resources.settings.currentBook)) {
+      throw new Error("备份的当前账本不存在。");
+    }
+    return backup;
+  }
+
+  function readBackup(content: string) {
+    return verifiedBackup(JSON.parse(content));
+  }
+
+  async function restoreBackup(file: Backup) {
+    if (loadingWallet.value || savingWallet.value || resettingWallet.value || walletConflict.value) {
+      throw new Error("请等当前账本操作完成后再恢复。");
+    }
+    resettingWallet.value = true;
+    try {
+      if (isMockMode) {
+        const backup = await verifiedBackup(file);
+        applyResources(backup.resources);
+        demoCleared.value = true;
+      } else {
+        const { data } = await api.post<Snapshot>("/wallet/restore", {
+          revision, version: file.version, resources: file.resources,
+        }, { timeout: 30_000 });
+        applySnapshot(data);
+      }
+      selectedDate.value = null;
+      selectedYearMonth.value = null;
+      searchQuery.value = "";
+      walletError.value = "";
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      if (status === 409) {
+        walletConflict.value = true;
+        walletError.value = "账本已更新，请载入最新数据。";
+      }
+      throw new Error(errorMessage(error, "恢复失败，请检查备份文件后重试。"));
+    } finally {
+      resettingWallet.value = false;
     }
   }
 
@@ -1279,7 +1439,7 @@ export const useLedgerStore = defineStore("ledger", () => {
           books: [{ id: "book-default", name: "默认账本", description: "", currency: "CNY" }],
           categories: {}, tags: [], accounts: { assets: [], debts: [] }, records: [],
           reminders: [], "periodic-rules": [], budgets: { monthly: 0, categories: {} },
-          settings: { currentBook: "默认账本", baseCurrency: "CNY", weekStart: "周一", billReminder: true, budgetReminder: true },
+          settings: { currentBook: "默认账本", baseCurrency: "CNY", weekStart: "周一", billReminder: true, budgetReminder: true, dismissedReminders: [], skippedOccurrences: [], desktopReminders: false },
           "rate-overrides": {},
         });
         demoCleared.value = true;
@@ -1606,68 +1766,180 @@ export const useLedgerStore = defineStore("ledger", () => {
     recordPreset.value = null;
   }
 
-  function addTransaction(payload: Omit<LedgerTransaction, "id">) {
-    const txCurrency = payload.currency || baseCurrency.value;
-    const sourceAmount = payload.originalAmount ?? payload.amount;
-    const sourceCurrency = payload.originalCurrency ?? txCurrency;
-    const involved = [...accounts.value, ...debtAccounts.value].filter((account) =>
-      [payload.account, payload.toAccount, payload.debtAccount].includes(account.name)
-    );
-    if (!involved.some((account) => account.name === payload.account) ||
-      involved.some((account) => !Number.isFinite(convertAmount(sourceAmount, sourceCurrency, account.currency)))) {
-      return false;
+  function openRuleOccurrence(id: string, month = currentMonth.value, date = today.value) {
+    const rule = periodicRules.value.find(item => item.id === id);
+    if (!rule) return;
+    const occurrence = `${rule.id}/${month}`;
+    if (bookedOccurrences.value.has(occurrence)) return;
+    openRecordModal({
+      type: rule.kind === "收入" ? 1 : 0, book: rule.book ?? currentBook.value, date, occurrence,
+      category: rule.category, name: rule.name, amount: rule.amount, currency: getAccountCurrency(rule.account),
+      account: rule.account, requirePresetAccount: true, icon: rule.iconSvg, remark: "周期账单手动入账",
+    });
+  }
+
+  function openTransactionEdit(tx: LedgerTransaction) {
+    const originalCurrency = tx.originalCurrency ?? tx.currency ?? "CNY";
+    openRecordModal({ ...tx, editId: tx.id, amount: tx.originalAmount ?? tx.amount,
+      currency: originalCurrency, requirePresetAccount: true, subCategory: tx.subCategory ?? "" });
+  }
+
+  function transactionEffects(tx: LedgerTransaction) {
+    const source = [...accounts.value, ...debtAccounts.value].find(account => account.name === tx.account);
+    const target = tx.type === 2 ? [...accounts.value, ...debtAccounts.value].find(account => account.name === tx.toAccount)
+      : tx.type === 3 ? debtAccounts.value.find(account => account.name === tx.debtAccount) : undefined;
+    if (!source || source === target || ((tx.type === 2 || tx.type === 3) && !target)) return;
+    const sourceCurrency = tx.originalCurrency ?? tx.currency ?? "CNY";
+    const amount = tx.originalAmount ?? tx.amount;
+    const centsIn = (account: AssetAccount | DebtAccount) => Math.round(convertAmount(amount, sourceCurrency, account.currency) * 100);
+    const sourceSign = (tx.type === 1 ? 1 : -1) * (source.category === "信用账户" ? -1 : 1);
+    const changes = [{ accountId: source.id, cents: centsIn(source) * sourceSign }];
+    if (target) changes.push({ accountId: target.id, cents: centsIn(target) * (target.category === "信用账户" ? -1 : 1) });
+    if (changes.every(effect => Number.isSafeInteger(effect.cents))) return changes;
+  }
+
+  function replayDebtChanges(before: LedgerTransaction[], after: LedgerTransaction[], changedAccounts: Set<string>) {
+    const debts = debtAccounts.value.filter(account => changedAccounts.has(account.id));
+    const balances = new Map(debts.map(account => [account.id, Math.round(account.balance * 100)]));
+    if (!debts.length) return balances;
+
+    // Both lists are newest first. Their shared older part already has the correct effects.
+    let oldEnd = before.length;
+    let newEnd = after.length;
+    while (oldEnd && newEnd && before[oldEnd - 1] === after[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
     }
-    if (payload.type === 2 && (!payload.toAccount || payload.account === payload.toAccount ||
-      !accounts.value.some((account) => account.name === payload.toAccount))) return false;
-    if (payload.type === 3 && !debtAccounts.value.some((account) => account.name === payload.debtAccount)) return false;
-    const newTx: LedgerTransaction = {
-      ...payload,
-      book: payload.book || currentBook.value,
-      currency: txCurrency,
-      id: `tx-${crypto.randomUUID()}`,
+    const debtIds = new Map(debts.map(account => [account.name, account.id]));
+    function touchesDebt(tx: LedgerTransaction) {
+      return [tx.account, tx.toAccount, tx.debtAccount].some(name => name !== undefined && debtIds.has(name));
+    }
+    const knownRequests = new Map<LedgerTransaction, number>();
+    for (let index = 0; index < oldEnd; index++) {
+      const tx = before[index];
+      if (!touchesDebt(tx)) continue;
+      const effects = tx.balanceEffects ?? transactionEffects(tx);
+      if (!effects) return;
+      for (const { accountId, cents } of effects) {
+        const balance = balances.get(accountId);
+        if (balance === undefined) continue;
+        if (tx.type === 3 && tx.debtAccount && accountId === debtIds.get(tx.debtAccount) &&
+          balance > 0 && cents < 0 && tx.balanceEffects) {
+          // A remaining debt proves the original repayment was below the cap.
+          knownRequests.set(tx, -cents);
+        }
+        balances.set(accountId, balance - cents);
+      }
+    }
+
+    for (let index = newEnd - 1; index >= 0; index--) {
+      const tx = after[index];
+      if (!touchesDebt(tx)) continue;
+      const effects = tx.balanceEffects ?? transactionEffects(tx);
+      if (!effects) return;
+      const target = tx.type === 3 && tx.debtAccount ? debtIds.get(tx.debtAccount) : undefined;
+      let requested = tx.repaymentRequestedCents ?? knownRequests.get(tx);
+      if (target && requested === undefined) {
+        // Earlier records stored only the effective change. Reconstruct the requested amount if the rate is available.
+        const nominal = transactionEffects(tx)?.find(effect => effect.accountId === target);
+        const effective = effects.find(effect => effect.accountId === target);
+        const converted = nominal?.cents ?? effective?.cents;
+        if (converted === undefined) return;
+        requested = Math.max(0, -converted, -(effective?.cents ?? 0));
+      }
+      let changed = false;
+      const updated = effects.map(effect => {
+        const balance = balances.get(effect.accountId);
+        if (balance === undefined) return effect;
+        const cents = effect.accountId === target && requested !== undefined
+          ? Math.max(0, balance - requested) - balance
+          : effect.cents;
+        balances.set(effect.accountId, balance + cents);
+        if (cents === effect.cents) return effect;
+        changed = true;
+        return { ...effect, cents };
+      });
+      if (changed || (target && tx.repaymentRequestedCents === undefined)) {
+        after[index] = { ...tx, balanceEffects: updated, repaymentRequestedCents: requested };
+      }
+    }
+    return balances;
+  }
+
+  function changeTransaction(payload?: Omit<LedgerTransaction, "id">, editId?: string) {
+    const previous = editId ? transactions.value.find(tx => tx.id === editId) : undefined;
+    if (editId && !previous) return false;
+
+    const newTx: LedgerTransaction | undefined = payload && {
+      ...payload, id: editId ?? `tx-${crypto.randomUUID()}`, book: payload.book ?? previous?.book ?? currentBook.value,
+      currency: payload.currency ?? baseCurrency.value, occurrence: previous?.occurrence ?? payload.occurrence,
     };
-    transactions.value.unshift(newTx);
-    transactions.value.sort((left, right) => right.date.localeCompare(left.date));
+    if (newTx?.occurrence && transactions.value.some(tx => tx.id !== editId && tx.occurrence === newTx.occurrence)) return false;
+    const sameAmounts = previous && newTx && previous.type === newTx.type && previous.account === newTx.account &&
+      previous.toAccount === newTx.toAccount && previous.debtAccount === newTx.debtAccount &&
+      (previous.originalAmount ?? previous.amount) === (newTx.originalAmount ?? newTx.amount) &&
+      (previous.originalCurrency ?? previous.currency ?? "CNY") === (newTx.originalCurrency ?? newTx.currency);
+    if (sameAmounts && newTx && previous) {
+      newTx.amount = previous.amount;
+      newTx.currency = previous.currency ?? "CNY";
+      newTx.balanceEffects = previous.balanceEffects;
+      newTx.repaymentRequestedCents = previous.repaymentRequestedCents;
+    }
 
-    const targetAccount = accounts.value.find((a) => a.name === payload.account);
-    if (targetAccount) {
-      const deltaInAccCurrency = convertAmount(sourceAmount, sourceCurrency, targetAccount.currency);
-      if (payload.type === 0 || payload.type === 3 || payload.type === 2) {
-        targetAccount.balance = Number((targetAccount.balance - deltaInAccCurrency).toFixed(2));
-      } else if (payload.type === 1) {
-        targetAccount.balance = Number((targetAccount.balance + deltaInAccCurrency).toFixed(2));
+    const byDate = (left: LedgerTransaction, right: LedgerTransaction) => right.date.localeCompare(left.date);
+    const before = [...transactions.value].sort(byDate);
+    const after = previous
+      ? before.flatMap(tx => tx.id === editId ? (newTx ? [newTx] : []) : [tx])
+      : newTx ? [newTx, ...before] : before;
+    after.sort(byDate);
+
+    if (!sameAmounts || previous?.date !== newTx?.date) {
+      const removed = previous ? previous.balanceEffects ?? transactionEffects(previous) : [];
+      const added = newTx ? newTx.balanceEffects ?? transactionEffects(newTx) : [];
+      if (!removed || !added) return false;
+      if (newTx) newTx.balanceEffects = added;
+      const involved = [...accounts.value, ...debtAccounts.value];
+      const balances = new Map(involved.map(account => [account.id, Math.round(account.balance * 100)]));
+      const changedAccounts = new Set<string>();
+      for (const [effects, sign] of [[removed, -1], [added, 1]] as const) {
+        for (const { accountId, cents } of effects) {
+          const balance = balances.get(accountId);
+          if (balance === undefined) return false;
+          balances.set(accountId, balance + sign * cents);
+          changedAccounts.add(accountId);
+        }
       }
+      const debtBalances = replayDebtChanges(before, after, changedAccounts);
+      if (!debtBalances) return false;
+      for (const [id, balance] of debtBalances) balances.set(id, balance);
+      if ([...balances.values()].some(cents => !Number.isSafeInteger(cents) || Math.abs(cents) > 1e14)) return false;
+      for (const account of involved) account.balance = balances.get(account.id)! / 100;
     }
 
-    const sourceDebt = debtAccounts.value.find((a) => a.name === payload.account);
-    if (sourceDebt) {
-      const delta = convertAmount(sourceAmount, sourceCurrency, sourceDebt.currency);
-      sourceDebt.balance = Number((sourceDebt.balance + (payload.type === 1 ? -delta : delta)).toFixed(2));
+    if (!newTx && previous?.occurrence && !skippedOccurrences.value.includes(previous.occurrence)) {
+      skippedOccurrences.value.push(previous.occurrence);
     }
-
-    if (payload.type === 2 && payload.toAccount) {
-      const destAccount = accounts.value.find((a) => a.name === payload.toAccount);
-      if (destAccount) {
-        const deltaInDest = convertAmount(sourceAmount, sourceCurrency, destAccount.currency);
-        destAccount.balance = Number((destAccount.balance + deltaInDest).toFixed(2));
-      }
-    }
-
-    if (payload.type === 3 && payload.debtAccount) {
-      const destDebt = debtAccounts.value.find((d) => d.name === payload.debtAccount);
-      if (destDebt) {
-        const deltaInDebt = convertAmount(sourceAmount, sourceCurrency, destDebt.currency);
-        destDebt.balance = Math.max(0, Number((destDebt.balance - deltaInDebt).toFixed(2)));
-      }
-    }
+    transactions.value = after;
     return true;
   }
 
+  function addTransaction(payload: Omit<LedgerTransaction, "id">, editId?: string) {
+    return changeTransaction(payload, editId);
+  }
+
+  function deleteTransaction(id: string) {
+    return changeTransaction(undefined, id);
+  }
+
   function toggleReminderPaid(id: string) {
-    const target = reminders.value.find((r) => r.id === id);
-    if (target) {
-      target.paid = !target.paid;
+    const legacy = reminders.value.find(reminder => reminder.id === id);
+    if (legacy) {
+      legacy.paid = !legacy.paid;
+      return;
     }
+    const index = dismissedReminders.value.indexOf(id);
+    if (index >= 0) dismissedReminders.value.splice(index, 1);
+    else dismissedReminders.value.push(id);
   }
 
   function toggleSelectedDate(dateStr: string) {
@@ -1708,6 +1980,7 @@ export const useLedgerStore = defineStore("ledger", () => {
           tx.book = cleanName;
         }
       }
+      for (const rule of periodicRules.value) if (rule.book === oldName) rule.book = cleanName;
       if (currentBook.value === oldName) {
         currentBook.value = cleanName;
       }
@@ -1723,7 +1996,7 @@ export const useLedgerStore = defineStore("ledger", () => {
   }
 
   function deleteBook(name: string) {
-    if (bookList.value.length <= 1 ||
+    if (bookList.value.length <= 1 || periodicRules.value.some(rule => rule.book === name) ||
       transactions.value.some((tx) => (tx.book || "默认账本") === name)) return false;
     const idx = bookList.value.findIndex((b) => b.name === name);
     if (idx === -1) return false;
@@ -1777,6 +2050,12 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (payload.icon) target.icon = payload.icon;
 
     if (cleanName !== oldName || payload.icon) {
+      for (const rule of periodicRules.value) {
+        if ((rule.book ?? currentBook.value) === bookName && rule.category === oldName && (rule.kind === "收入" ? 1 : 0) === type) {
+          rule.category = cleanName;
+          if (payload.icon) rule.iconSvg = payload.icon;
+        }
+      }
       for (const tx of transactions.value) {
         if ((tx.book || "默认账本") === bookName && tx.type === type && tx.category === oldName) {
           tx.category = cleanName;
@@ -1905,6 +2184,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       path?: string;
       type?: AssetAccount["type"];
       category?: AssetAccount["category"];
+      repayDay?: number;
     }
   ) {
     const cleanName = payload.name.trim();
@@ -1923,6 +2203,10 @@ export const useLedgerStore = defineStore("ledger", () => {
     target.currency = payload.currency;
     if (payload.path) {
       target.path = payload.path;
+    }
+    if (target.category === "信用账户" && target.repayDay !== payload.repayDay) {
+      target.repayDay = payload.repayDay;
+      target.repayTrackedOn = payload.repayDay ? today.value : undefined;
     }
     if (group === "asset" && "type" in target) {
       if (payload.category) target.category = payload.category;
@@ -1951,6 +2235,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     path?: string;
     currency: CurrencyCode;
     balance?: number;
+    repayDay?: number;
   }) {
     const cleanName = payload.name.trim();
     if (!cleanName) return false;
@@ -1983,6 +2268,8 @@ export const useLedgerStore = defineStore("ledger", () => {
         name: cleanName,
         remark: payload.remark?.trim() || `${payload.currency} 信用账户`,
         category: "信用账户",
+        repayDay: payload.repayDay,
+        repayTrackedOn: payload.repayDay ? today.value : undefined,
         path: payload.path || "#icon-duizhangdan",
         balance: safeBalance,
         currency: payload.currency,
@@ -2101,6 +2388,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     weekStart,
     billReminder,
     budgetReminder,
+    desktopReminders,
     exchangeRates,
     marketRates,
     ratesLoading,
@@ -2110,6 +2398,14 @@ export const useLedgerStore = defineStore("ledger", () => {
     showDemoTrends,
     categoryLimits,
     periodicRules,
+    bookedOccurrences,
+    currentReminders,
+    today,
+    refreshWalletDay,
+    refreshScheduledWallet,
+    createBackup,
+    readBackup,
+    restoreBackup,
     walletReady,
     loadingWallet,
     savingWallet,
@@ -2163,6 +2459,9 @@ export const useLedgerStore = defineStore("ledger", () => {
     openRecordModal,
     closeRecordModal,
     addTransaction,
+    openTransactionEdit,
+    openRuleOccurrence,
+    deleteTransaction,
     toggleReminderPaid,
     toggleSelectedDate,
     createBook,

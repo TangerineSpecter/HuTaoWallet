@@ -12,8 +12,8 @@
         <div class="modal-card" :class="modalToneClass">
           <div class="modal-header">
             <div>
-              <h2 id="quick-record-title">记一笔</h2>
-              <p>保存后立即同步至当前账本与首页数据</p>
+              <h2 id="quick-record-title">{{ ledger.recordPreset?.editId ? "编辑流水" : "记一笔" }}</h2>
+              <p>{{ ledger.recordPreset?.book || ledger.currentBook }}</p>
             </div>
             <button
               type="button"
@@ -163,9 +163,7 @@
                   @click="toggleAccountMenu('from')"
                 >
                   <span class="account-trigger__main">
-                    <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
-                      <use :xlink:href="fromAccountMeta.path" />
-                    </svg>
+                    <AccountIcon v-if="fromAccountMeta" class="account-mini-svg" :icon="fromAccountMeta.path" />
                     <span class="account-trigger__name">{{ form.account || "选择账户" }}</span>
                   </span>
                   <Down
@@ -198,9 +196,7 @@
                       >
                         <span class="account-option__left">
                           <span class="account-option__icon">
-                            <svg class="account-mini-svg" aria-hidden="true">
-                              <use :xlink:href="acc.path" />
-                            </svg>
+                            <AccountIcon class="account-mini-svg" :icon="acc.path" />
                           </span>
                           <span class="account-option__info">
                             <span class="account-option__name">{{ acc.name }}</span>
@@ -249,9 +245,7 @@
                   @click="toggleAccountMenu('to')"
                 >
                   <span class="account-trigger__main">
-                    <svg v-if="toAccountMeta" class="account-mini-svg" aria-hidden="true">
-                      <use :xlink:href="toAccountMeta.path" />
-                    </svg>
+                    <AccountIcon v-if="toAccountMeta" class="account-mini-svg" :icon="toAccountMeta.path" />
                     <span class="account-trigger__name">{{ form.toAccount }}</span>
                   </span>
                   <Down
@@ -284,9 +278,7 @@
                       >
                         <span class="account-option__left">
                           <span class="account-option__icon">
-                            <svg class="account-mini-svg" aria-hidden="true">
-                              <use :xlink:href="acc.path" />
-                            </svg>
+                            <AccountIcon class="account-mini-svg" :icon="acc.path" />
                           </span>
                           <span class="account-option__info">
                             <span class="account-option__name">{{ acc.name }}</span>
@@ -320,9 +312,7 @@
                   @click="toggleAccountMenu('payFrom')"
                 >
                   <span class="account-trigger__main">
-                    <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
-                      <use :xlink:href="fromAccountMeta.path" />
-                    </svg>
+                    <AccountIcon v-if="fromAccountMeta" class="account-mini-svg" :icon="fromAccountMeta.path" />
                     <span class="account-trigger__name">{{ form.account || "选择账户" }}</span>
                   </span>
                   <Down
@@ -355,9 +345,7 @@
                       >
                         <span class="account-option__left">
                           <span class="account-option__icon">
-                            <svg class="account-mini-svg" aria-hidden="true">
-                              <use :xlink:href="acc.path" />
-                            </svg>
+                            <AccountIcon class="account-mini-svg" :icon="acc.path" />
                           </span>
                           <span class="account-option__info">
                             <span class="account-option__name">{{ acc.name }}</span>
@@ -400,9 +388,7 @@
                   @click="toggleAccountMenu('debt')"
                 >
                   <span class="account-trigger__main">
-                    <svg v-if="selectedDebtMeta" class="account-mini-svg" aria-hidden="true">
-                      <use :xlink:href="selectedDebtMeta.path" />
-                    </svg>
+                    <AccountIcon v-if="selectedDebtMeta" class="account-mini-svg" :icon="selectedDebtMeta.path" />
                     <span class="account-trigger__name">{{ form.debtAccount }}</span>
                   </span>
                   <Down
@@ -429,9 +415,7 @@
                     >
                       <span class="account-option__left">
                         <span class="account-option__icon">
-                          <svg class="account-mini-svg" aria-hidden="true">
-                            <use :xlink:href="debt.path" />
-                          </svg>
+                          <AccountIcon class="account-mini-svg" :icon="debt.path" />
                         </span>
                         <span class="account-option__info">
                           <span class="account-option__name">{{ debt.name }}</span>
@@ -509,7 +493,7 @@
                 <input
                   v-model.trim="form.name"
                   type="text"
-                  maxlength="24"
+                  maxlength="200"
                   :required="!isFlowMode"
                   :placeholder="namePlaceholder"
                   class="text-input"
@@ -527,9 +511,7 @@
                   @click="toggleAccountMenu('single')"
                 >
                   <span class="account-trigger__main">
-                    <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
-                      <use :xlink:href="fromAccountMeta.path" />
-                    </svg>
+                    <AccountIcon v-if="fromAccountMeta" class="account-mini-svg" :icon="fromAccountMeta.path" />
                     <span class="account-trigger__name">{{ form.account || "选择账户" }}</span>
                   </span>
                   <Down
@@ -550,7 +532,7 @@
                     aria-label="选择账户"
                   >
                     <div
-                      v-for="group in groupedAssetAccounts"
+                      v-for="group in groupedSingleAccounts"
                       :key="group.category"
                       class="account-popover__group"
                     >
@@ -567,9 +549,7 @@
                       >
                         <span class="account-option__left">
                           <span class="account-option__icon">
-                            <svg class="account-mini-svg" aria-hidden="true">
-                              <use :xlink:href="acc.path" />
-                            </svg>
+                            <AccountIcon class="account-mini-svg" :icon="acc.path" />
                           </span>
                           <span class="account-option__info">
                             <span class="account-option__name">{{ acc.name }}</span>
@@ -696,6 +676,9 @@
               </div>
             </div>
 
+            <p v-if="editingTransaction && !editingTransaction.balanceEffects" class="record-legacy-note">
+              这笔旧流水缺少原始余额变动。修改金额或账户时，会按当前可用汇率回算。
+            </p>
             <p v-if="submitError" class="record-submit-error" role="alert">{{ submitError }}</p>
             <div class="modal-footer">
               <button type="button" class="btn-secondary" @click="ledger.closeRecordModal()">
@@ -713,6 +696,7 @@
 </template>
 
 <script setup lang="ts">
+import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { walletToday } from "@/utils/walletDate";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
@@ -738,6 +722,10 @@ const typeOptions: { label: string; value: RecordType; tone: string }[] = [
 ];
 
 const submitError = ref("");
+const editingTransaction = computed(() => {
+  const id = ledger.recordPreset?.editId;
+  return id ? ledger.transactions.find(tx => tx.id === id) : undefined;
+});
 const form = reactive({
   type: 0 as RecordType,
   currency: ledger.baseCurrency as CurrencyCode,
@@ -772,11 +760,11 @@ const pickerMonth = ref(todayMonth);
 const isFlowMode = computed(() => form.type === 2 || form.type === 3);
 
 const fromAccountMeta = computed(() =>
-  ledger.accounts.find((acc) => acc.name === form.account)
+  [...ledger.accounts, ...ledger.debtAccounts].find((acc) => acc.name === form.account)
 );
 
 const toAccountMeta = computed(() =>
-  ledger.accounts.find((acc) => acc.name === form.toAccount)
+  [...ledger.accounts, ...ledger.debtAccounts].find((acc) => acc.name === form.toAccount)
 );
 
 const selectedDebtMeta = computed(() =>
@@ -793,12 +781,19 @@ const groupedAssetAccounts = computed(() =>
     .filter((group) => group.items.length > 0)
 );
 
+const groupedSingleAccounts = computed(() => [
+  ...groupedAssetAccounts.value,
+  ...(ledger.debtAccounts.length ? [{ category: "信用账户", items: ledger.debtAccounts }] : []),
+]);
+const recordCategories = computed(() =>
+  ledger.getCategoriesForBook(ledger.recordPreset?.book ?? ledger.currentBook)
+);
 const filteredCategories = computed(() =>
-  ledger.currentCategories.filter((item) => item.type === form.type)
+  recordCategories.value.filter((item) => item.type === form.type)
 );
 
 const activeSubCategories = computed(() => {
-  const found = ledger.currentCategories.find(
+  const found = recordCategories.value.find(
     (item) => item.type === form.type && item.name === form.category
   );
   return found?.subCategories || [];
@@ -927,7 +922,7 @@ function pickSingleAccount(name: string) {
 
 function pickPayFromAccount(name: string) {
   form.account = name;
-  form.currency = ledger.getAccountCurrency(name);
+  if (!form.amountText) form.currency = ledger.getAccountCurrency(name);
   activeAccountMenu.value = null;
 }
 
@@ -1009,7 +1004,7 @@ function selectType(type: RecordType) {
   if (autoGeneratedNames.value.has(form.name)) {
     form.name = "";
   }
-  const first = ledger.currentCategories.find((c) => c.type === type);
+  const first = recordCategories.value.find((c) => c.type === type);
   if (first) {
     form.category = first.name;
     form.subCategory = first.subCategories[0]?.name || "";
@@ -1108,12 +1103,12 @@ watch(
     const preset = ledger.recordPreset;
     form.type = preset?.type ?? 0;
     const defaultCat =
-      ledger.currentCategories.find((c) => c.type === form.type) ||
-      ledger.currentCategories[0] ||
+      recordCategories.value.find((c) => c.type === form.type) ||
+      recordCategories.value[0] ||
       categoryMetaList[0];
     form.category = preset?.category ?? defaultCat.name;
     const matchedCat =
-      ledger.currentCategories.find((c) => c.type === form.type && c.name === form.category) ||
+      recordCategories.value.find((c) => c.type === form.type && c.name === form.category) ||
       defaultCat;
     const matchedSub =
       matchedCat.subCategories.find((s) => s.name === preset?.subCategory) ||
@@ -1122,13 +1117,13 @@ watch(
     form.icon = preset?.icon ?? matchedSub?.icon ?? matchedCat.icon;
     form.name = preset?.name ?? "";
     form.amountText = preset?.amount ? String(preset.amount) : "";
-    const presetAccount = ledger.accounts.find((account) => account.name === preset?.account);
+    const presetAccount = [...ledger.accounts, ...ledger.debtAccounts].find(account => account.name === preset?.account);
     form.account = presetAccount?.name ?? (preset?.requirePresetAccount ? "" : ledger.accounts[0]?.name ?? "");
     form.currency = preset?.currency ?? ledger.getAccountCurrency(form.account);
     const defaultDest = ledger.accounts.find((a) => a.name !== form.account);
     form.toAccount = preset?.toAccount ?? defaultDest?.name ?? "";
     form.debtAccount = preset?.debtAccount ?? ledger.debtAccounts[0]?.name ?? "";
-    form.date = ledger.selectedDate || walletToday();
+    form.date = preset?.date || ledger.selectedDate || walletToday();
     form.remark = preset?.remark ?? "";
     form.tags = preset?.tags ? [...preset.tags] : [];
 
@@ -1161,8 +1156,11 @@ function submitRecord() {
     return;
   }
 
-  const isForeign = form.currency !== ledger.baseCurrency;
-  const amount = ledger.convertAmount(originalAmount, form.currency, ledger.baseCurrency);
+  const preset = ledger.recordPreset;
+  const previous = editingTransaction.value;
+  const originalUnchanged = previous && originalAmount === (previous.originalAmount ?? previous.amount) &&
+    form.currency === (previous.originalCurrency ?? previous.currency ?? "CNY");
+  const amount = originalUnchanged ? previous.amount : ledger.convertAmount(originalAmount, form.currency, ledger.baseCurrency);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
     submitError.value = "当前币种缺少可用汇率，请同步汇率后重试。";
     return;
@@ -1170,16 +1168,21 @@ function submitRecord() {
 
   const base = {
     amount,
-    currency: ledger.baseCurrency,
+    currency: originalUnchanged ? previous.currency ?? "CNY" : ledger.baseCurrency,
+    book: preset?.book,
+    occurrence: preset?.occurrence,
     originalAmount,
     originalCurrency: form.currency,
     tags: [...form.tags],
     account: form.account,
     date: form.date,
   };
-  const foreignTag = isForeign
+  const foreignTag = !previous && form.currency !== ledger.baseCurrency
     ? ` · 原币 ${selectedCurrencyMeta.value.symbol}${originalAmount.toLocaleString("zh-CN")} ${form.currency}`
     : "";
+  function remark(fallback: string) {
+    return previous ? form.remark : (form.remark || fallback) + foreignTag;
+  }
 
   let saved: boolean;
   if (form.type === 2) {
@@ -1190,8 +1193,8 @@ function submitRecord() {
       icon: "#icon-zhuanzhang",
       name: form.name || "账户转账",
       toAccount: form.toAccount,
-      remark: (form.remark || `${form.account} 转入 ${form.toAccount}`) + foreignTag,
-    });
+      remark: remark(`${form.account} 转入 ${form.toAccount}`),
+    }, preset?.editId);
   } else if (form.type === 3) {
     saved = ledger.addTransaction({
       ...base,
@@ -1200,25 +1203,33 @@ function submitRecord() {
       icon: "#icon-duizhangdan",
       name: form.name || `${form.debtAccount}还款`,
       debtAccount: form.debtAccount,
-      remark: (form.remark || `${form.account} 还款 ${form.debtAccount}`) + foreignTag,
-    });
+      remark: remark(`${form.account} 还款 ${form.debtAccount}`),
+    }, preset?.editId);
   } else {
     saved = ledger.addTransaction({
       ...base,
       type: form.type,
       category: form.category,
-      subCategory: form.subCategory || form.category,
+      subCategory: previous ? form.subCategory : form.subCategory || form.category,
       icon: form.icon,
       name: form.name || form.subCategory || form.category,
-      remark: (form.remark || `${form.account} · ${form.subCategory || form.category}`) + foreignTag,
-    });
+      remark: remark(`${form.account} · ${form.subCategory || form.category}`),
+    }, preset?.editId);
   }
   if (saved) ledger.closeRecordModal();
-  else submitError.value = "账户币种缺少可用汇率，请同步汇率后重试。";
+  else submitError.value = preset?.occurrence && !preset.editId && ledger.bookedOccurrences.has(preset.occurrence)
+    ? "该周期账单本月已入账。"
+    : "无法更新账户余额，请核对账户及汇率后重试。";
 }
 </script>
 
 <style scoped lang="scss">
+.record-legacy-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ht-ink-secondary);
+}
+
 .record-submit-error {
   margin: 0;
   color: var(--ht-accent);

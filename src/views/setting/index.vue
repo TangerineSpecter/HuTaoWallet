@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { isMockMode } from "@/mock";
 import { useRoute } from "vue-router";
@@ -16,6 +17,7 @@ import {
   Refresh,
   Remind,
 } from "@icon-park/vue-next";
+import WalletBackup from "@/views/setting/WalletBackup.vue";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
@@ -210,8 +212,8 @@ function submitBookForm() {
 
 function removeBook(name: string) {
   if (ledger.bookList.length <= 1) return;
-  if (ledger.transactions.some((tx) => (tx.book || "默认账本") === name)) {
-    bookNotice.value = "该账本还有记录，暂时无法删除。";
+  if (ledger.transactions.some(tx => (tx.book || "默认账本") === name) || ledger.periodicRules.some(rule => rule.book === name)) {
+    bookNotice.value = "请先处理此账本的流水和周期规则。";
     return;
   }
   const ok = ledger.deleteBook(name);
@@ -468,6 +470,25 @@ function handleDeleteSub(subName: string) {
 }
 
 /* ── 账户设置（四类账户与主货币配置） ── */
+const notificationNotice = ref("");
+async function toggleDesktopReminders() {
+  notificationNotice.value = "";
+  if (ledger.desktopReminders) {
+    ledger.desktopReminders = false;
+    return;
+  }
+  if (!("Notification" in window)) {
+    notificationNotice.value = "此浏览器不支持桌面通知。";
+    return;
+  }
+  try {
+    if (await Notification.requestPermission() === "granted") ledger.desktopReminders = true;
+    else notificationNotice.value = "如需启用，请在浏览器的站点设置中允许通知。";
+  } catch {
+    notificationNotice.value = "浏览器未能启用桌面通知。";
+  }
+}
+
 const accountFilter = ref<"全部" | AccountCategory>("全部");
 const openAccCurrencyId = ref<string | null>(null);
 const accRowRefs = new Map<string, HTMLElement>();
@@ -481,6 +502,7 @@ const accountForm = reactive({
   currency: "CNY" as CurrencyCode,
   path: "#icon-zhaoshangyinhang",
   balanceText: "",
+  repayDay: "",
 });
 
 const allManageAccounts = computed(() => [
@@ -494,6 +516,7 @@ const allManageAccounts = computed(() => [
     path: acc.path,
     currency: acc.currency,
     balance: acc.balance,
+    repayDay: undefined,
     baseBalance: ledger.convertAmount(acc.balance, acc.currency, ledger.baseCurrency),
   })),
   ...ledger.debtAccounts.map((debt) => ({
@@ -506,6 +529,7 @@ const allManageAccounts = computed(() => [
     path: debt.path,
     currency: debt.currency,
     balance: debt.balance,
+    repayDay: debt.repayDay,
     baseBalance: ledger.convertAmount(debt.balance, debt.currency, ledger.baseCurrency),
   })),
 ]);
@@ -594,6 +618,7 @@ function startCreateAccount() {
   accountForm.currency = ledger.baseCurrency;
   accountForm.path = "#icon-zhaoshangyinhang";
   accountForm.balanceText = "";
+  accountForm.repayDay = "";
 }
 
 function startEditAccount(item: (typeof allManageAccounts.value)[number]) {
@@ -605,6 +630,7 @@ function startEditAccount(item: (typeof allManageAccounts.value)[number]) {
   accountForm.remark = item.remark;
   accountForm.currency = item.currency;
   accountForm.path = item.path;
+  accountForm.repayDay = item.repayDay ? String(item.repayDay) : "";
   accountNotice.value = "";
   accountModal.error = "";
   accountModal.iconGroup = "全部";
@@ -618,6 +644,13 @@ function submitAccountForm() {
     return;
   }
 
+  const repayDay = accountForm.category === "信用账户" && accountForm.repayDay !== ""
+    ? Number(accountForm.repayDay) : undefined;
+  if (repayDay !== undefined && (!Number.isInteger(repayDay) || repayDay < 1 || repayDay > 31)) {
+    accountModal.error = "还款日应在 1 至 31 日之间。";
+    return;
+  }
+
   if (editingAccount.value) {
     const assetCategory =
       accountForm.category === "信用账户" ? undefined : accountForm.category;
@@ -627,6 +660,7 @@ function submitAccountForm() {
       currency: accountForm.currency,
       path: accountForm.path,
       category: editingAccount.value.group === "asset" ? assetCategory : undefined,
+      repayDay,
       type:
         editingAccount.value.group === "asset"
           ? accountForm.category === "资金账户"
@@ -652,6 +686,7 @@ function submitAccountForm() {
       currency: accountForm.currency,
       path: accountForm.path,
       balance: Number.isFinite(initialBal) ? initialBal : 0,
+      repayDay,
     });
     if (!ok) {
       accountModal.error = "同组内已存在同名账户或名称无效";
@@ -1125,8 +1160,8 @@ onUnmounted(() => {
                   <CalendarThree theme="outline" size="18" :stroke-width="3.2" style="color: var(--ht-money-repay)" />
                 </span>
                 <div>
-                  <div class="ht-row__title">周期账单提醒</div>
-                  <div class="ht-row__sub">在信用卡还款或自动扣款前一天提醒</div>
+                  <div class="ht-row__title">还款与到期提醒</div>
+                  <div class="ht-row__sub">首页显示明日到期、今日到期和逾期的账单</div>
                 </div>
               </div>
 
@@ -1136,11 +1171,24 @@ onUnmounted(() => {
                 class="ht-switch"
                 :class="{ 'is-on': ledger.billReminder }"
                 :aria-checked="ledger.billReminder"
-                aria-label="周期账单提醒"
+                aria-label="还款与到期提醒"
                 @click="ledger.billReminder = !ledger.billReminder"
               >
                 <span class="ht-switch__thumb" />
               </button>
+            </li>
+
+            <li v-if="!isMockMode" class="ht-row">
+              <div class="ht-row__identity">
+                <div>
+                  <div class="ht-row__title">桌面到期通知</div>
+                  <div class="ht-row__sub">开启后，页面打开期间可接收到期通知。</div>
+                  <p v-if="notificationNotice" class="preview-note" role="status">{{ notificationNotice }}</p>
+                </div>
+              </div>
+              <button type="button" role="switch" class="ht-switch"
+                :class="{ 'is-on': ledger.desktopReminders }" :aria-checked="ledger.desktopReminders"
+                aria-label="桌面到期通知" @click="toggleDesktopReminders"><span class="ht-switch__thumb" /></button>
             </li>
 
             <li class="ht-row">
@@ -1168,6 +1216,8 @@ onUnmounted(() => {
             </li>
           </ul>
         </WalletPanel>
+
+        <WalletBackup />
 
         <WalletPanel title="重置数据">
           <p class="preview-note">永久清空全部账本、交易记录、账户、标签、预算、提醒及自定义设置。</p>
@@ -1198,7 +1248,7 @@ onUnmounted(() => {
           <h3>当前提醒状态</h3>
           <ul class="ht-list">
             <li class="ht-row preview-status-row">
-              <span>周期账单提醒</span>
+              <span>还款与到期提醒</span>
               <span class="status-tag" :class="{ 'is-active': ledger.billReminder }">
                 {{ ledger.billReminder ? "已开启" : "已关闭" }}
               </span>
@@ -1632,9 +1682,7 @@ onUnmounted(() => {
           <li v-for="acc in visibleManageAccounts" :key="acc.id" class="book-row">
             <div class="book-row__main">
               <span class="ht-icon-box" :class="acc.category === '信用账户' ? 'ht-icon-box--expense' : ''">
-                <svg class="acc-svg" aria-hidden="true">
-                  <use :xlink:href="acc.path" />
-                </svg>
+                <AccountIcon class="acc-svg" :icon="acc.path" />
               </span>
               <div class="book-row__info">
                 <div class="book-row__title-line">
@@ -2228,9 +2276,7 @@ onUnmounted(() => {
 
                 <div class="cat-modal-name-row">
                   <div class="cat-selected-preview" :title="selectedAccountIconLabel">
-                    <svg class="acc-svg" aria-hidden="true">
-                      <use :xlink:href="accountForm.path" />
-                    </svg>
+                    <AccountIcon class="acc-svg" :icon="accountForm.path" />
                   </div>
                   <label class="field-group cat-modal-name-field">
                     <span class="field-label">账户名称</span>
@@ -2292,9 +2338,7 @@ onUnmounted(() => {
                         :title="preset.label"
                         @click="accountForm.path = preset.icon"
                       >
-                        <svg class="acc-svg" aria-hidden="true">
-                          <use :xlink:href="preset.icon" />
-                        </svg>
+                        <AccountIcon class="acc-svg" :icon="preset.icon" />
                         <span class="icon-library-tile__label">{{ preset.label }}</span>
                       </button>
                     </div>
@@ -2375,6 +2419,12 @@ onUnmounted(() => {
                       class="ht-input tnum"
                       placeholder="0.00"
                     />
+                  </label>
+
+                  <label v-if="accountForm.category === '信用账户'" class="field-group">
+                    <span class="field-label">每月还款日（可选）</span>
+                    <input v-model="accountForm.repayDay" type="number" min="1" max="31" step="1"
+                      inputmode="numeric" class="ht-input tnum" placeholder="1–31，短月按月末" />
                   </label>
 
                   <label class="field-group" :class="{ 'acc-remark-full': !editingAccount }">
@@ -3280,6 +3330,7 @@ input[type="number"] {
   gap: 14px;
 
   &--compact {
+    flex: none;
     max-height: 210px;
   }
 }
@@ -3712,6 +3763,12 @@ input[type="number"] {
 
   .icon-library-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .icon-library-scroll--compact .icon-library-tile__label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
   }
 
   .acc-modal-two-col {

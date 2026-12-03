@@ -17,9 +17,7 @@
       <li v-for="item in accountRows" :key="item.id">
         <router-link to="/credit-card" class="account-row">
           <span class="account-row__icon">
-            <svg class="account-svg" aria-hidden="true">
-              <use :xlink:href="item.path" />
-            </svg>
+            <AccountIcon class="account-svg" :icon="item.path" />
           </span>
 
           <div class="account-row__meta">
@@ -41,6 +39,7 @@
 </template>
 
 <script setup lang="ts">
+import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { computed } from "vue";
 import { Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
