@@ -4,25 +4,16 @@ import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { useLedgerStore } from "@/store/ledger";
-import { demoMonth } from "@/views/walletDemoData";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
+const formatMoney = (value: number) => ledger.formatCurrency(value);
 
-const categoryLimitMap: Record<string, number> = {
-  住房: 3500,
-  餐饮: 1800,
-  娱乐: 600,
-  宠物: 500,
-  日用品: 800,
-  交通: 500,
-  通信: 300,
-};
+const [year, month] = ledger.currentMonth.split("-").map(Number);
+const scope = `${year} 年 ${month} 月`;
 
 const categories = computed(() => {
   const spentMap = new Map(ledger.categoryBreakdown.map((c) => [c.name, c.value]));
-  return Object.entries(categoryLimitMap).map(([name, limit]) => {
+  return Object.entries(ledger.categoryLimits).map(([name, limit]) => {
     const amount = spentMap.get(name) || 0;
     const balance = limit - amount;
     const used = limit > 0 ? (amount / limit) * 100 : 0;
@@ -71,7 +62,7 @@ function openCategoryExpense(catName: string, icon: string) {
   <WalletPage
     title="预算"
     description="跟踪月度总预算与各消费分类执行进度。"
-    :scope="demoMonth"
+    :scope="scope"
   >
     <template #actions>
       <button type="button" class="budget-edit-btn" @click="editingBudget = !editingBudget">

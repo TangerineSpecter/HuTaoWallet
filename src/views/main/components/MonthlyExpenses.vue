@@ -44,11 +44,11 @@
             区间结余 <strong :style="{ color: `var(${balanceColorToken(totalBalanceCents)})` }">{{ formatBalance(totalBalanceCents) }}</strong>
           </span>
           <template v-else>
-            <span>{{ ledger.isAnnualOverview ? "月均支出" : "日均支出" }} <strong class="exp-val">{{ formatMoney(avgExpense) }}</strong></span>
+            <span>{{ ledger.isAnnualOverview ? "月均支出" : "日均支出" }} <strong class="exp-val">{{ ledger.formatCurrency(avgExpense) }}</strong></span>
             <span class="dot-sep" aria-hidden="true" />
-            <span>{{ ledger.isAnnualOverview ? "全年收入" : "区间收入" }} <strong class="inc-val">{{ formatMoney(totalIncome) }}</strong></span>
+            <span>{{ ledger.isAnnualOverview ? "全年收入" : "区间收入" }} <strong class="inc-val">{{ ledger.formatCurrency(totalIncome) }}</strong></span>
             <span class="dot-sep" aria-hidden="true" />
-            <span>支出峰值 <strong class="exp-val">{{ formatMoney(peakExpense.expense) }}</strong>（{{ peakExpense.day }}）</span>
+            <span>支出峰值 <strong class="exp-val">{{ ledger.formatCurrency(peakExpense.expense) }}</strong>（{{ peakExpense.day }}）</span>
           </template>
         </div>
       </div>
@@ -60,14 +60,14 @@
           :class="{ 'is-active': range === '14d' }"
           @click="range = '14d'"
         >
-          {{ ledger.activePeriodPrefix === "2026-11" ? "近 14 天" : "后 14 天" }}
+          {{ ledger.activePeriodPrefix === ledger.currentMonth ? "近 14 天" : "后 14 天" }}
         </button>
         <button
           type="button"
           :class="{ 'is-active': range === 'month' }"
           @click="range = 'month'"
         >
-          {{ ledger.activePeriodPrefix === "2026-11" ? "本月全览" : "全月概览" }}
+          {{ ledger.activePeriodPrefix === ledger.currentMonth ? "本月全览" : "全月概览" }}
         </button>
       </div>
     </div>
@@ -79,12 +79,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as echarts from "echarts";
+import { walletToday } from "@/utils/walletDate";
 import { useLedgerStore } from "@/store/ledger";
 import { MONEY_COLORS } from "@/styles/moneyColors";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
 
 const range = ref<"14d" | "month">("14d");
 const showBalance = ref(false);
@@ -101,7 +100,10 @@ let resizeObserver: ResizeObserver | null = null;
 
 const activeSeries = computed(() => {
   const all = ledger.activeCashflowSeries;
-  const list = ledger.isAnnualOverview || range.value === "month" ? all : all.slice(-14);
+  const elapsed = ledger.activePeriodPrefix === ledger.currentMonth
+    ? all.filter((point) => point.date <= walletToday())
+    : all;
+  const list = ledger.isAnnualOverview || range.value === "month" ? all : elapsed.slice(-14);
   return list.map((point) => ({
     ...point,
     balanceCents: Math.round(point.income * 100) - Math.round(point.expense * 100),
@@ -111,7 +113,7 @@ const activeSeries = computed(() => {
 watch(
   () => ledger.activePeriodPrefix,
   (prefix) => {
-    range.value = prefix === "2026-11" ? "14d" : "month";
+    range.value = prefix === ledger.currentMonth ? "14d" : "month";
   }
 );
 
@@ -151,7 +153,7 @@ function balanceColorToken(cents: number) {
 }
 
 function formatBalance(cents: number) {
-  return (cents > 0 ? "+" : "") + formatMoney(cents / 100);
+  return (cents > 0 ? "+" : "") + ledger.formatCurrency(cents / 100);
 }
 
 function renderChart() {
@@ -294,7 +296,7 @@ function renderChart() {
                 <span style="display:inline-flex;align-items:center;gap:6px;color:#5e626b;font-size:12px;">
                   <i style="width:7px;height:7px;border-radius:50%;background:${MONEY_COLORS.income};display:inline-block;"></i>收入
                 </span>
-                <strong style="color:${MONEY_COLORS.income};font-variant-numeric:tabular-nums;">+${formatMoney(point.income)}</strong>
+                <strong style="color:${MONEY_COLORS.income};font-variant-numeric:tabular-nums;">+${ledger.formatCurrency(point.income)}</strong>
               </div>`
             );
           }
@@ -304,7 +306,7 @@ function renderChart() {
                 <span style="display:inline-flex;align-items:center;gap:6px;color:#5e626b;font-size:12px;">
                   <i style="width:7px;height:7px;border-radius:50%;background:${MONEY_COLORS.expense};display:inline-block;"></i>支出
                 </span>
-                <strong style="color:${MONEY_COLORS.expense};font-variant-numeric:tabular-nums;">-${formatMoney(point.expense)}</strong>
+                <strong style="color:${MONEY_COLORS.expense};font-variant-numeric:tabular-nums;">-${ledger.formatCurrency(point.expense)}</strong>
               </div>`
             );
           }
@@ -365,7 +367,7 @@ onMounted(() => {
   resizeObserver.observe(chartContainer.value);
 });
 
-watch([activeSeries, visibleSeries], renderChart);
+watch([activeSeries, visibleSeries, () => ledger.baseCurrency], renderChart);
 
 onUnmounted(() => {
   resizeObserver?.disconnect();

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { isMockMode } from "@/mock";
 import { useRoute } from "vue-router";
 import {
   BankCard,
@@ -55,9 +56,9 @@ const activeTab = ref<SettingTab>("general");
 watch(
   () => route.query.tab,
   (tab) => {
-    if (typeof tab === "string" && settingTabs.some((t) => t.key === tab)) {
-      activeTab.value = tab as SettingTab;
-    }
+    activeTab.value = typeof tab === "string" && settingTabs.some((t) => t.key === tab)
+      ? tab as SettingTab
+      : "general";
   },
   { immediate: true }
 );
@@ -209,6 +210,10 @@ function submitBookForm() {
 
 function removeBook(name: string) {
   if (ledger.bookList.length <= 1) return;
+  if (ledger.transactions.some((tx) => (tx.book || "默认账本") === name)) {
+    bookNotice.value = "该账本还有记录，暂时无法删除。";
+    return;
+  }
   const ok = ledger.deleteBook(name);
   if (ok) {
     if (selectedCategoryBook.value === name) {
@@ -729,13 +734,17 @@ function removeTag(tag: LedgerTag) {
 const rateDrafts = reactive<Record<string, string>>({});
 const rateNotice = ref("");
 const calcAmountText = ref("1000");
-const calcFrom = ref<CurrencyCode>("JPY");
+const calcFrom = ref<CurrencyCode>(ledger.exchangeRates.some((rate) => rate.code === "JPY") ? "JPY" : "CNY");
 const calcTo = ref<CurrencyCode>("CNY");
 
 function syncRateDrafts() {
   for (const item of ledger.exchangeRates) {
-    rateDrafts[item.code] = item.rateToCny.toString();
+    rateDrafts[item.code] = item.source === "Frankfurter"
+      ? Number(item.rateToCny.toPrecision(7)).toString()
+      : item.rateToCny.toString();
   }
+  if (!ledger.exchangeRates.some((rate) => rate.code === calcFrom.value)) calcFrom.value = "CNY";
+  if (!ledger.exchangeRates.some((rate) => rate.code === calcTo.value)) calcTo.value = "CNY";
 }
 
 watch(
@@ -748,22 +757,69 @@ watch(
 
 function saveRate(code: CurrencyCode) {
   if (code === "CNY") return;
-  const parsed = Number.parseFloat(rateDrafts[code]);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
+  const parsed = Number(rateDrafts[code]);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1e6) {
     rateNotice.value = `请输入有效的 ${code} 汇率（需大于 0）`;
     syncRateDrafts();
     return;
   }
   const ok = ledger.updateExchangeRate(code, parsed);
   if (ok) {
-    rateNotice.value = `已更新 1 ${code} = ${parsed.toFixed(4)} CNY`;
+    rateNotice.value = `已校准 1 ${code} = ${parsed} CNY`;
   }
 }
 
 function handleResetRates() {
   ledger.resetExchangeRates();
   syncRateDrafts();
-  rateNotice.value = "已恢复全部内置基准汇率";
+  rateNotice.value = "已清除手动校准。";
+}
+
+const rateDateTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short",
+});
+function formatRateDate(value: string) {
+  return value.includes("T") ? rateDateTime.format(new Date(value)) : value;
+}
+
+async function syncRates() {
+  rateNotice.value = "";
+  try {
+    rateNotice.value = await ledger.syncMarketRates() ? "参考汇率已同步。" : "汇率暂不可用，请稍后重试。";
+  } catch (error) {
+    rateNotice.value = (error as { response?: { data?: { message?: string } } })?.response?.data?.message
+      || "汇率同步失败，请稍后重试。";
+  }
+}
+
+const resetDialog = ref<HTMLDialogElement | null>(null);
+const resetNotice = ref("");
+const resetError = ref("");
+const resetText = ref("");
+
+function openResetDialog() {
+  resetNotice.value = "";
+  resetError.value = "";
+  resetText.value = "";
+  resetDialog.value?.showModal();
+}
+
+async function confirmReset() {
+  if (resetText.value !== "重置" || ledger.resettingWallet) return;
+  resetError.value = "";
+  try {
+    if (await ledger.resetWallet()) {
+      resetDialog.value?.close();
+      resetNotice.value = "数据已重置，可以开始重新记账。";
+    }
+  } catch (error) {
+    resetError.value = (error as Error).message;
+    if (ledger.walletConflict) {
+      resetDialog.value?.close();
+      void ledger.loadWallet();
+      resetNotice.value = "数据已更新，请重新确认重置。";
+    }
+  }
 }
 
 function swapCalcCurrencies() {
@@ -864,7 +920,7 @@ onUnmounted(() => {
     :scope="`${ledger.currentBook} · ${ledger.baseCurrency}`"
   >
     <template #actions>
-      <div class="ht-seg" role="tablist" aria-label="设置分区">
+      <div class="ht-seg settings-tabs" role="tablist" aria-label="设置分区">
         <button
           v-for="tab in settingTabs"
           :key="tab.key"
@@ -1111,6 +1167,12 @@ onUnmounted(() => {
               </button>
             </li>
           </ul>
+        </WalletPanel>
+
+        <WalletPanel title="重置数据">
+          <p class="preview-note">永久清空全部账本、交易记录、账户、标签、预算、提醒及自定义设置。</p>
+          <button type="button" class="ghost-btn reset-trigger reset-start" @click="openResetDialog">重置所有数据</button>
+          <p v-if="resetNotice" class="inline-notice" role="status">{{ resetNotice }}</p>
         </WalletPanel>
       </div>
 
@@ -1795,15 +1857,23 @@ onUnmounted(() => {
 
     <!-- 6. 汇率管理 -->
     <div v-else-if="activeTab === 'rates'" class="wallet-grid">
-      <WalletPanel title="多币种汇率基准" subtitle="锚定人民币 CNY = 1.0000，支持手动校准并同步换算">
+      <WalletPanel title="多币种汇率基准" subtitle="锚定人民币 CNY = 1，手动校准优先用于换算">
         <template #actions>
-          <button type="button" class="ghost-btn" @click="handleResetRates">
-            <Refresh theme="outline" size="13" :stroke-width="3.2" />
-            <span>恢复内置基准</span>
-          </button>
+          <div class="rate-actions">
+            <button v-if="!isMockMode" type="button" class="ghost-btn" :disabled="ledger.ratesLoading" @click="syncRates">
+              <Refresh theme="outline" size="13" :stroke-width="3.2" />
+              <span>{{ ledger.ratesLoading ? "同步中…" : "立即同步" }}</span>
+            </button>
+            <button type="button" class="ghost-btn" @click="handleResetRates">清除手动校准</button>
+          </div>
         </template>
 
-        <p v-if="rateNotice" class="inline-notice">{{ rateNotice }}</p>
+        <p v-if="!isMockMode" class="preview-note">
+          每天北京时间 09:00 尝试同步
+          <a href="https://frankfurter.dev/" target="_blank" rel="noopener noreferrer">Frankfurter</a> 参考汇率。
+          {{ ledger.marketRates.syncedAt ? `最近同步 ${formatRateDate(ledger.marketRates.syncedAt)}` : "尚未取得参考汇率。" }}
+        </p>
+        <p v-if="rateNotice" class="inline-notice" role="status">{{ rateNotice }}</p>
 
         <ul class="ht-list">
           <li v-for="rate in ledger.exchangeRates" :key="rate.code" class="rate-row">
@@ -1818,7 +1888,8 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <span class="rate-row__sub tnum">
-                  1 CNY ≈ {{ (1 / rate.rateToCny).toFixed(4) }} {{ rate.code }} · 更新于 {{ rate.updatedAt }}
+                  1 CNY ≈ {{ (1 / rate.rateToCny).toPrecision(7) }} {{ rate.code }}
+                  <template v-if="rate.updatedAt"> · {{ formatRateDate(rate.updatedAt) }}</template>
                 </span>
               </div>
             </div>
@@ -1829,8 +1900,8 @@ onUnmounted(() => {
                 v-if="rate.code !== 'CNY'"
                 v-model="rateDrafts[rate.code]"
                 type="number"
-                step="0.0001"
-                min="0.0001"
+                step="any"
+                min="0"
                 class="ht-input ht-input--rate tnum"
                 :aria-label="`${rate.name} 兑人民币汇率`"
                 @keydown.enter.prevent="saveRate(rate.code)"
@@ -1946,7 +2017,7 @@ onUnmounted(() => {
                 {{ calcTargetMeta.symbol }} {{ formatCalcNumber(calcResult, calcTo) }} {{ calcTo }}
               </strong>
               <span class="calc-result-card__sub tnum">
-                当前交叉汇率：1 {{ calcFrom }} = {{ calcCrossRate }} {{ calcTo }}
+                当前交叉汇率：1 {{ calcFrom }} = {{ calcCrossRate.toPrecision(7) }} {{ calcTo }}
               </span>
             </div>
           </div>
@@ -2332,6 +2403,28 @@ onUnmounted(() => {
         </div>
       </Transition>
     </Teleport>
+    <dialog
+      ref="resetDialog"
+      class="reset-dialog"
+      aria-labelledby="reset-title"
+      @cancel="ledger.resettingWallet && $event.preventDefault()"
+    >
+      <form class="reset-form" @submit.prevent="confirmReset">
+        <h2 id="reset-title">重置所有数据</h2>
+        <p>清除后无法恢复。将生成一个空的默认账本。</p>
+        <label class="field-group">
+          <span class="field-label">输入「重置」确认</span>
+          <input v-model="resetText" class="ht-input" type="text" autocomplete="off" :disabled="ledger.resettingWallet" autofocus />
+        </label>
+        <p v-if="resetError" role="alert">{{ resetError }}</p>
+        <div class="reset-actions">
+          <button type="button" class="ghost-btn" :disabled="ledger.resettingWallet" @click="resetDialog?.close()">取消</button>
+          <button type="submit" class="ghost-btn reset-trigger" :disabled="resetText !== '重置' || ledger.resettingWallet">
+            {{ ledger.resettingWallet ? "正在重置…" : "确认清空" }}
+          </button>
+        </div>
+      </form>
+    </dialog>
   </WalletPage>
 </template>
 
@@ -3300,6 +3393,12 @@ input[type="number"] {
 }
 
 /* ── 汇率管理 ── */
+.rate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .rate-row {
   display: flex;
   align-items: center;
@@ -3618,5 +3717,53 @@ input[type="number"] {
   .acc-modal-two-col {
     grid-template-columns: 1fr;
   }
+}
+
+.settings-tabs {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.reset-start {
+  align-self: flex-start;
+}
+
+.reset-trigger {
+  color: var(--ht-accent);
+  border-color: currentColor;
+}
+
+.reset-dialog {
+  width: min(420px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 24px;
+  border: 1px solid var(--ht-line);
+  border-radius: 14px;
+  color: var(--ht-ink);
+  background: var(--ht-surface);
+
+  &::backdrop {
+    background: rgba(20, 21, 24, 0.3);
+  }
+}
+
+.reset-form {
+  display: grid;
+  gap: 12px;
+
+  h2, p {
+    margin: 0;
+  }
+
+  p {
+    color: var(--ht-ink-secondary);
+  }
+}
+
+.reset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>

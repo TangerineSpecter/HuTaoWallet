@@ -28,14 +28,14 @@
     </div>
 
     <!-- 当前激活的日期、月份或搜索筛选条件提示 -->
-    <div v-if="ledger.selectedDate || ledger.selectedYearMonth || ledger.searchQuery || ledger.activePeriodPrefix !== '2026-11'" class="active-filters">
+    <div v-if="ledger.selectedDate || ledger.selectedYearMonth || ledger.searchQuery || ledger.activePeriodPrefix !== ledger.currentMonth" class="active-filters">
       <span v-if="!ledger.selectedDate && ledger.selectedYearMonth" class="filter-chip tnum">
         月份：{{ ledger.selectedYearMonth }}
         <button type="button" aria-label="恢复全年" @click="ledger.selectedYearMonth = null">
           <Close theme="outline" size="11" :stroke-width="3.5" />
         </button>
       </span>
-      <span v-else-if="!ledger.selectedDate && ledger.activePeriodPrefix !== '2026-11'" class="filter-chip tnum">
+      <span v-else-if="!ledger.selectedDate && ledger.activePeriodPrefix !== ledger.currentMonth" class="filter-chip tnum">
         周期：{{ ledger.activePeriodLabel }}
       </span>
       <span v-if="ledger.selectedDate" class="filter-chip tnum">
@@ -81,7 +81,7 @@
 
             <div class="tx-amount-col">
               <div class="tx-amount tnum" :class="amountToneClass(tx.type)">
-                {{ amountPrefix(tx.type) }}{{ formatMoney(tx.amount) }}
+                {{ amountPrefix(tx.type) }}{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}
               </div>
               <div
                 v-if="tx.originalCurrency && tx.originalAmount && tx.originalCurrency !== ledger.baseCurrency"
@@ -109,10 +109,8 @@ import { computed, ref } from "vue";
 import { Close } from "@icon-park/vue-next";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { useLedgerStore, type LedgerTransaction, type RecordType } from "@/store/ledger";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
 
 type FilterValue = "all" | "0" | "1" | "2" | "3";
 const activeFilter = ref<FilterValue>("all");
@@ -135,13 +133,13 @@ function formatDateLabel(dateStr: string) {
 }
 
 function formatCompact(val: number) {
-  return `¥${val.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+  return ledger.formatCurrency(val);
 }
 
 const filteredTransactions = computed(() => {
   const q = ledger.searchQuery.trim().toLowerCase();
   const periodPrefix = ledger.activePeriodPrefix;
-  return ledger.transactions.filter((tx) => {
+  return ledger.currentBookTransactions.filter((tx) => {
     if (ledger.selectedDate) {
       if (tx.date !== ledger.selectedDate) return false;
     } else if (periodPrefix && !tx.date.startsWith(periodPrefix)) {
@@ -174,8 +172,8 @@ const groupedRecords = computed(() => {
       map.set(tx.date, bucket);
     }
     bucket.items.push(tx);
-    if (tx.type === 1) bucket.income += tx.amount;
-    if (tx.type === 0) bucket.expense += tx.amount;
+    if (tx.type === 1) bucket.income += ledger.reportAmount(tx);
+    if (tx.type === 0) bucket.expense += ledger.reportAmount(tx);
   }
   return Array.from(map.values()).sort((a, b) => (a.date < b.date ? 1 : -1));
 });

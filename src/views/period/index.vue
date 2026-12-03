@@ -4,27 +4,22 @@ import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { useLedgerStore } from "@/store/ledger";
-import { billingRules } from "@/views/walletDemoData";
 import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
 const { formatMoney } = utils;
 
-const iconMap: Record<string, string> = {
-  住房: "#icon-chuang",
-  通信: "#icon-WiFi",
-  工资: "#icon-chongqianbao",
-  娱乐: "#icon-youxi",
-  运动: "#cat-sport",
-};
+const rules = computed(() => ledger.periodicRules);
+const [year, month] = ledger.currentMonth.split("-").map(Number);
+const nextMonth = new Date(year, month, 1);
+const nextMonthNumber = nextMonth.getMonth() + 1;
+const nextMonthLabel = `${nextMonth.getFullYear()} 年 ${nextMonthNumber} 月`;
+const nextMonthPrefix = `${nextMonth.getFullYear()}-${String(nextMonthNumber).padStart(2, "0")}`;
 
-const rules = ref(
-  billingRules.map((rule, idx) => ({
-    id: `rule-${idx + 1}`,
-    ...rule,
-    iconSvg: iconMap[rule.category] || "#icon-duizhangdan",
-  }))
-);
+function dueDay(day: number) {
+  const lastDay = new Date(nextMonth.getFullYear(), nextMonthNumber, 0).getDate();
+  return String(Math.min(day, lastDay)).padStart(2, "0");
+}
 
 const filters = ["全部", "支出", "收入"] as const;
 const filter = ref<(typeof filters)[number]>("全部");
@@ -65,6 +60,7 @@ function recordRuleNow(rule: (typeof rules.value)[number]) {
     name: rule.name,
     amount: rule.amount,
     account: rule.account,
+    requirePresetAccount: true,
     icon: rule.iconSvg,
     remark: `${rule.account} · 周期账单入账`,
   });
@@ -74,8 +70,8 @@ function recordRuleNow(rule: (typeof rules.value)[number]) {
 <template>
   <WalletPage
     title="周期"
-    description="管理每月自动重复的固定收支规则与下期扣款安排。"
-    scope="2026 年 12 月"
+    description="查看每月固定收支规则与下期扣款安排。"
+    :scope="nextMonthLabel"
   >
     <!-- 固定收支概览 -->
     <WalletPanel title="每月固定收支">
@@ -208,12 +204,12 @@ function recordRuleNow(rule: (typeof rules.value)[number]) {
         </ul>
       </WalletPanel>
 
-      <WalletPanel title="下期扣款安排" subtitle="2026 年 12 月">
+      <WalletPanel title="下期扣款安排" :subtitle="nextMonthLabel">
         <ol v-if="upcoming.length" class="ht-list">
           <li v-for="rule in upcoming" :key="rule.id" class="ht-row">
             <div class="ht-row__identity">
-              <time class="date-badge tnum" :datetime="'2026-12-' + String(rule.day).padStart(2, '0')">
-                12/{{ String(rule.day).padStart(2, "0") }}
+              <time class="date-badge tnum" :datetime="nextMonthPrefix + '-' + dueDay(rule.day)">
+                {{ nextMonthNumber }}/{{ dueDay(rule.day) }}
               </time>
               <div>
                 <div class="ht-row__title">{{ rule.name }}</div>

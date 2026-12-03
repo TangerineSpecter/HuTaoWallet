@@ -1,7 +1,9 @@
 import Fastify from 'fastify'
+import { registerWalletRoutes } from './wallet.js'
+import { registerExchangeRates } from './exchangeRates.js'
 import { openMigratedDatabase } from './db/database.js'
 
-const app = Fastify({ logger: true })
+const app = Fastify({ logger: true, ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } })
 
 async function closeServer() {
   try {
@@ -22,6 +24,8 @@ try {
   app.addHook('onClose', async () => {
     sqlite.close()
   })
+  const refreshAfterReset = registerExchangeRates(app, sqlite)
+  registerWalletRoutes(app, sqlite, refreshAfterReset)
   app.log.info({ databasePath: path }, 'SQLite 已就绪')
 
   await app.listen({ host: '127.0.0.1', port })

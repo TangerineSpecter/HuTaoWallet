@@ -77,8 +77,8 @@ const featureCards = [
     tone: "expense",
   },
   {
-    title: "实时汇率试算与多币种换算",
-    desc: "内置常用币种基准汇率并支持随时校准，记外币时自动换算为主货币入账，账单明细同时保留原币种金额。",
+    title: "参考汇率试算与多币种换算",
+    desc: "每日同步常用币种参考汇率并支持手动校准，记外币时自动换算为主货币入账，账单明细同时保留原币种金额。",
     icon: Exchange,
     tone: "transfer",
   },
@@ -143,7 +143,7 @@ const tips = [
             <div class="about-brand__title-row">
               <h2>胡桃记账本</h2>
               <span class="version-pill tnum">v{{ appVersion }}</span>
-              <span class="mode-badge">{{ isMockMode ? "本地演示版" : "在线同步版" }}</span>
+              <span class="mode-badge">{{ isMockMode ? "本地演示版" : "本地账本版" }}</span>
             </div>
             <p class="about-brand__slogan">
               把繁杂的账目拆成清清楚楚的每一天——专注日常记账、多账本分类核算、多币种资产管理与周期预算守护，没有多余干扰，只保留真正好用的一目了然。
@@ -221,8 +221,8 @@ const tips = [
         </div>
 
         <p class="mode-footer">
-          当前运行于 <strong>{{ isMockMode ? "本地演示环境" : "在线账本服务" }}</strong>
-          {{ isMockMode ? "，所有记账、改币种、建账本与打标签操作均支持实时交互预览。" : "，账单修改将同步至云端账本。" }}
+          当前运行于 <strong>{{ isMockMode ? "本地演示环境" : "本地账本服务" }}</strong>
+          {{ isMockMode ? "，所有记账、改币种、建账本与打标签操作均支持实时交互预览。" : "，账单修改将保存到本地 SQLite。" }}
         </p>
       </WalletPanel>
     </div>

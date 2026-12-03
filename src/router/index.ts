@@ -1,6 +1,4 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import ApiPending from '@/components/ApiPending.vue'
-import { isMockMode } from '@/mock'
 
 // 2. 定义一些路由
 // 每个路由都需要映射到一个组件。
@@ -14,32 +12,32 @@ const routes = [
             {
                 path: '/main',
                 name: 'main',
-                component: isMockMode ? () => import('@/views/main/index.vue') : ApiPending
+                component: () => import('@/views/main/index.vue')
             },
             {
                 path: '/budget',
                 name: 'budget',
-                component: isMockMode ? () => import('@/views/budget/index.vue') : ApiPending
+                component: () => import('@/views/budget/index.vue')
             },
             {
                 path: '/period',
                 name: 'period',
-                component: isMockMode ? () => import('@/views/period/index.vue') : ApiPending
+                component: () => import('@/views/period/index.vue')
             },
             {
                 path: '/credit-card',
                 name: 'creditCard',
-                component: isMockMode ? () => import('@/views/creditCard/index.vue') : ApiPending
+                component: () => import('@/views/creditCard/index.vue')
             },
             {
                 path: '/pie-chart',
                 name: 'pieChart',
-                component: isMockMode ? () => import('@/views/pieChart/index.vue') : ApiPending
+                component: () => import('@/views/pieChart/index.vue')
             },
             {
                 path: '/setting',
                 name: 'setting',
-                component: isMockMode ? () => import('@/views/setting/index.vue') : ApiPending
+                component: () => import('@/views/setting/index.vue')
             },
             {
                 path: '/about',

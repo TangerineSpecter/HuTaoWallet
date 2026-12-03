@@ -27,7 +27,7 @@
         <div class="donut-center">
           <span class="donut-center__label">{{ activeCategory ? activeCategory.name : "总支出" }}</span>
           <strong class="donut-center__value tnum">
-            {{ formatMoney(activeCategory ? activeCategory.value : totalExpense) }}
+            {{ ledger.formatCurrency(activeCategory ? activeCategory.value : totalExpense) }}
           </strong>
           <span v-if="activeCategory" class="donut-center__share tnum">{{ activeCategory.share }}%</span>
         </div>
@@ -45,7 +45,7 @@
           <span class="category-row__dot" :style="{ background: palette[idx % palette.length] }" />
           <span class="category-row__name">{{ item.name }}</span>
           <span class="category-row__share tnum">{{ item.share }}%</span>
-          <strong class="category-row__val tnum">{{ formatMoney(item.value) }}</strong>
+          <strong class="category-row__val tnum">{{ ledger.formatCurrency(item.value) }}</strong>
         </li>
       </ul>
       <div v-else class="donut-empty">
@@ -61,10 +61,8 @@ import * as echarts from "echarts";
 import { Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
 import { MONEY_CHART_PALETTE_EXPENSE } from "@/styles/moneyColors";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
 
 const palette = [...MONEY_CHART_PALETTE_EXPENSE];
 

@@ -151,50 +151,54 @@
 </template>
 
 <script setup lang="ts">
+import { walletToday } from "@/utils/walletDate";
 import { computed } from "vue";
 import { Left, Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
 
-const TODAY_STR = "2026-11-29";
+const TODAY_STR = walletToday();
+const [todayYear, todayMonth] = TODAY_STR.split("-").map(Number);
 const baseWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
 const weekdays = computed(() =>
   ledger.weekStart === "周一" ? baseWeekdays : ["日", ...baseWeekdays.slice(0, 6)]
 );
 
-const calendarAmount = new Intl.NumberFormat("zh-CN", {
+const calendarAmount = computed(() => new Intl.NumberFormat("zh-CN", {
+  style: "currency",
+  currency: ledger.baseCurrency,
   notation: "compact",
   maximumFractionDigits: 2,
   useGrouping: false,
-});
-const compactCalendarAmount = new Intl.NumberFormat("zh-CN", {
+}));
+const compactCalendarAmount = computed(() => new Intl.NumberFormat("zh-CN", {
+  style: "currency",
+  currency: ledger.baseCurrency,
   notation: "compact",
   maximumSignificantDigits: 3,
   useGrouping: false,
-});
+}));
 
 function formatCompactAmount(amount: number) {
-  const text = calendarAmount.format(amount);
-  return text.length > 5 ? compactCalendarAmount.format(amount) : text;
+  const text = calendarAmount.value.format(amount);
+  return text.length > 5 ? compactCalendarAmount.value.format(amount) : text;
 }
 
 const showResetBtn = computed(() => {
   if (ledger.calendarMode === "year") {
-    return ledger.calendarYear !== 2026 || Boolean(ledger.selectedYearMonth);
+    return ledger.calendarYear !== todayYear || Boolean(ledger.selectedYearMonth);
   }
-  return ledger.calendarYear !== 2026 || ledger.calendarMonth !== 11 || Boolean(ledger.selectedDate);
+  return ledger.calendarYear !== todayYear || ledger.calendarMonth !== todayMonth || Boolean(ledger.selectedDate);
 });
 
 const totalsByDate = computed(() => {
   const totals = new Map<string, { expense: number; income: number }>();
-  for (const tx of ledger.transactions) {
+  for (const tx of ledger.currentBookTransactions) {
     if (tx.type !== 0 && tx.type !== 1) continue;
     const entry = totals.get(tx.date) ?? { expense: 0, income: 0 };
-    if (tx.type === 0) entry.expense += tx.amount;
-    else entry.income += tx.amount;
+    if (tx.type === 0) entry.expense += ledger.reportAmount(tx);
+    else entry.income += ledger.reportAmount(tx);
     totals.set(tx.date, entry);
   }
   return totals;
@@ -202,12 +206,12 @@ const totalsByDate = computed(() => {
 
 const totalsByMonth = computed(() => {
   const totals = new Map<string, { expense: number; income: number }>();
-  for (const tx of ledger.transactions) {
+  for (const tx of ledger.currentBookTransactions) {
     if (tx.type !== 0 && tx.type !== 1) continue;
     const ym = tx.date.slice(0, 7);
     const entry = totals.get(ym) ?? { expense: 0, income: 0 };
-    if (tx.type === 0) entry.expense += tx.amount;
-    else entry.income += tx.amount;
+    if (tx.type === 0) entry.expense += ledger.reportAmount(tx);
+    else entry.income += ledger.reportAmount(tx);
     totals.set(ym, entry);
   }
   return totals;
@@ -234,8 +238,8 @@ const calendarCells = computed(() => {
     const dateStr = formatDate(date.getFullYear(), cellMonth, day);
     const { expense = 0, income = 0 } = totals.get(dateStr) ?? {};
     const label = [dateStr];
-    if (expense > 0) label.push(`支出 ${formatMoney(expense)}`);
-    if (income > 0) label.push(`收入 ${formatMoney(income)}`);
+    if (expense > 0) label.push(`支出 ${ledger.formatCurrency(expense)}`);
+    if (income > 0) label.push(`收入 ${ledger.formatCurrency(income)}`);
     return {
       dateStr,
       day,
@@ -256,13 +260,13 @@ const yearCells = computed(() => {
     const ym = `${year}-${String(month).padStart(2, "0")}`;
     const { expense = 0, income = 0 } = totals.get(ym) ?? {};
     const parts = [`${year}年${month}月`];
-    if (expense > 0) parts.push(`支出 ${formatMoney(expense)}`);
-    if (income > 0) parts.push(`收入 ${formatMoney(income)}`);
+    if (expense > 0) parts.push(`支出 ${ledger.formatCurrency(expense)}`);
+    if (income > 0) parts.push(`收入 ${ledger.formatCurrency(income)}`);
     if (expense === 0 && income === 0) parts.push("暂无流水");
     return {
       month,
       ym,
-      isCurrentMonth: year === 2026 && month === 11,
+      isCurrentMonth: year === todayYear && month === todayMonth,
       expense,
       income,
       label: parts.join("，"),

@@ -5,14 +5,14 @@
       <div class="wealth-hero__main">
         <div class="wealth-eyebrow">
           <span>净资产</span>
-          <span class="trend-chip tnum">
+          <span v-if="ledger.showDemoTrends" class="trend-chip tnum">
             <TrendingUp theme="outline" size="12" :stroke-width="3.6" />
             +6.4% 较上月
           </span>
         </div>
 
         <div class="wealth-figure tnum">
-          <span class="wealth-figure__sym">¥</span>
+          <span class="wealth-figure__sym">{{ currencySymbol }}</span>
           <span class="wealth-figure__int">{{ splitAmount(ledger.netWorth).int }}</span>
           <span class="wealth-figure__dec">.{{ splitAmount(ledger.netWorth).dec }}</span>
         </div>
@@ -46,11 +46,11 @@
           {{ ledger.isAnnualOverview ? "本年支出" : "本月支出" }}
         </div>
         <div class="kpi-cell__val kpi-cell__val--expense tnum">
-          ¥{{ splitAmount(ledger.activePeriodExpense).int
+          {{ currencySymbol }}{{ splitAmount(ledger.activePeriodExpense).int
           }}<span class="dec">.{{ splitAmount(ledger.activePeriodExpense).dec }}</span>
         </div>
         <div class="kpi-cell__sub">
-          <template v-if="ledger.activePeriodPrefix === '2026-11'">
+          <template v-if="ledger.showDemoTrends && ledger.activePeriodPrefix === ledger.currentMonth">
             较上月 <span class="delta-good tnum">-13.8%</span>
           </template>
           <template v-else>
@@ -65,7 +65,7 @@
           {{ ledger.isAnnualOverview ? "本年收入" : "本月收入" }}
         </div>
         <div class="kpi-cell__val kpi-cell__val--income tnum">
-          ¥{{ splitAmount(ledger.activePeriodIncome).int
+          {{ currencySymbol }}{{ splitAmount(ledger.activePeriodIncome).int
           }}<span class="dec">.{{ splitAmount(ledger.activePeriodIncome).dec }}</span>
         </div>
         <div class="kpi-cell__sub">
@@ -80,7 +80,7 @@
           <span class="budget-tag tnum">{{ ledger.activeBudgetUsedPercent }}%</span>
         </div>
         <div class="kpi-cell__val tnum">
-          ¥{{ splitAmount(ledger.activeRemainingBudget).int
+          {{ currencySymbol }}{{ splitAmount(ledger.activeRemainingBudget).int
           }}<span class="dec">.{{ splitAmount(ledger.activeRemainingBudget).dec }}</span>
         </div>
         <div
@@ -105,10 +105,10 @@
 import { computed } from "vue";
 import { TrendingUp } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
+const formatMoney = (value: number) => ledger.formatCurrency(value);
+const currencySymbol = computed(() => ledger.exchangeRates.find((item) => item.code === ledger.baseCurrency)?.symbol || ledger.baseCurrency);
 
 const assetRatio = computed(() => {
   const sum = ledger.totalAssets + ledger.creditDebt;
@@ -118,7 +118,8 @@ const assetRatio = computed(() => {
 const debtRatio = computed(() => Math.max(0, 100 - assetRatio.value));
 
 function splitAmount(value: number) {
-  const fixed = Math.abs(value).toFixed(2);
+  if (!Number.isFinite(value)) return { int: "—", dec: "–" };
+  const fixed = value.toFixed(2);
   const [rawInt, dec] = fixed.split(".");
   const int = Number(rawInt).toLocaleString("zh-CN");
   return { int, dec };

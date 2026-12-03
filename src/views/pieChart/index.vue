@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { walletToday } from "@/utils/walletDate";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import * as echarts from "echarts";
 import { BookOpen, CalendarThree, Check, Left, Right } from "@icon-park/vue-next";
@@ -13,11 +14,11 @@ import {
   MONEY_COLORS,
 } from "@/styles/moneyColors";
 import { weekLabels } from "@/views/walletDemoData";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
-const TODAY_STR = "2026-11-29";
+const formatMoney = (value: number) => ledger.formatCurrency(value);
+const TODAY_STR = walletToday();
+const [todayYear, todayMonth] = TODAY_STR.split("-").map(Number);
 const calendarWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
 
 /* ── 时间粒度：年视图 / 月视图 / 日视图 ── */
@@ -28,14 +29,14 @@ const granularityTabs: { key: StatGranularity; label: string }[] = [
   { key: "day", label: "日视图" },
 ];
 const granularity = ref<StatGranularity>("month");
-const statYear = ref(2026);
-const statMonth = ref(11);
+const statYear = ref(todayYear);
+const statMonth = ref(todayMonth);
 const statDate = ref(TODAY_STR);
 
 const dayPickerOpen = ref(false);
 const dayWrapRef = ref<HTMLElement | null>(null);
-const pickerYear = ref(2026);
-const pickerMonth = ref(11);
+const pickerYear = ref(todayYear);
+const pickerMonth = ref(todayMonth);
 
 function formatDateStr(y: number, m: number, d: number) {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -238,7 +239,7 @@ const expense = computed(() =>
   Number(
     scopedTransactions.value
       .filter((t) => t.type === 0)
-      .reduce((sum, t) => sum + t.amount, 0)
+      .reduce((sum, t) => sum + ledger.reportAmount(t), 0)
       .toFixed(2)
   )
 );
@@ -246,7 +247,7 @@ const income = computed(() =>
   Number(
     scopedTransactions.value
       .filter((t) => t.type === 1)
-      .reduce((sum, t) => sum + t.amount, 0)
+      .reduce((sum, t) => sum + ledger.reportAmount(t), 0)
       .toFixed(2)
   )
 );
@@ -264,7 +265,7 @@ const incomeRatio = computed(() => {
 
 const thirdKpiMeta = computed(() => {
   if (granularity.value === "year") {
-    const monthsElapsed = statYear.value === 2026 ? 11 : 12;
+    const monthsElapsed = statYear.value === todayYear ? todayMonth : 12;
     return {
       label: "月均支出",
       value: formatMoney(expense.value / monthsElapsed),
@@ -295,8 +296,8 @@ const bookBreakdown = computed(() => {
       const txs = scopedTransactions.value.filter(
         (tx) => (tx.book || "默认账本") === book.name
       );
-      const bookInc = txs.filter((t) => t.type === 1).reduce((s, t) => s + t.amount, 0);
-      const bookExp = txs.filter((t) => t.type === 0).reduce((s, t) => s + t.amount, 0);
+      const bookInc = txs.filter((t) => t.type === 1).reduce((s, t) => s + ledger.reportAmount(t), 0);
+      const bookExp = txs.filter((t) => t.type === 0).reduce((s, t) => s + ledger.reportAmount(t), 0);
       return {
         id: book.id,
         name: book.name,
@@ -325,8 +326,8 @@ const trendSummary = computed(() => {
     for (const tx of scopedTransactions.value) {
       const mIdx = Number(tx.date.slice(5, 7)) - 1;
       if (mIdx < 0 || mIdx > 11) continue;
-      if (tx.type === 0) expArr[mIdx] = Number((expArr[mIdx] + tx.amount).toFixed(2));
-      if (tx.type === 1) incArr[mIdx] = Number((incArr[mIdx] + tx.amount).toFixed(2));
+      if (tx.type === 0) expArr[mIdx] = Number((expArr[mIdx] + ledger.reportAmount(tx)).toFixed(2));
+      if (tx.type === 1) incArr[mIdx] = Number((incArr[mIdx] + ledger.reportAmount(tx)).toFixed(2));
     }
     return {
       title: "按月收支趋势",
@@ -343,8 +344,8 @@ const trendSummary = computed(() => {
     for (const tx of scopedTransactions.value) {
       const day = Number(tx.date.slice(8, 10));
       const idx = day <= 7 ? 0 : day <= 14 ? 1 : day <= 21 ? 2 : day <= 28 ? 3 : 4;
-      if (tx.type === 0) expWeeks[idx] = Number((expWeeks[idx] + tx.amount).toFixed(2));
-      if (tx.type === 1) incWeeks[idx] = Number((incWeeks[idx] + tx.amount).toFixed(2));
+      if (tx.type === 0) expWeeks[idx] = Number((expWeeks[idx] + ledger.reportAmount(tx)).toFixed(2));
+      if (tx.type === 1) incWeeks[idx] = Number((incWeeks[idx] + ledger.reportAmount(tx)).toFixed(2));
     }
     return {
       title: "按周收支趋势",
@@ -370,10 +371,10 @@ const trendSummary = computed(() => {
       (tx) => tx.date === key && selectedBookSet.value.has(tx.book || "默认账本")
     );
     expArr.push(
-      Number(dayTxs.filter((t) => t.type === 0).reduce((s, t) => s + t.amount, 0).toFixed(2))
+      Number(dayTxs.filter((t) => t.type === 0).reduce((s, t) => s + ledger.reportAmount(t), 0).toFixed(2))
     );
     incArr.push(
-      Number(dayTxs.filter((t) => t.type === 1).reduce((s, t) => s + t.amount, 0).toFixed(2))
+      Number(dayTxs.filter((t) => t.type === 1).reduce((s, t) => s + ledger.reportAmount(t), 0).toFixed(2))
     );
   }
   return {
@@ -396,8 +397,8 @@ const cumulativeSeries = computed(() => {
     for (let m = 1; m <= 12; m++) {
       const mPrefix = `${statYear.value}-${String(m).padStart(2, "0")}`;
       const mTxs = scopedTransactions.value.filter((tx) => tx.date.startsWith(mPrefix));
-      cumExp += mTxs.filter((t) => t.type === 0).reduce((s, t) => s + t.amount, 0);
-      cumInc += mTxs.filter((t) => t.type === 1).reduce((s, t) => s + t.amount, 0);
+      cumExp += mTxs.filter((t) => t.type === 0).reduce((s, t) => s + ledger.reportAmount(t), 0);
+      cumInc += mTxs.filter((t) => t.type === 1).reduce((s, t) => s + ledger.reportAmount(t), 0);
       labels.push(`${m}月`);
       expArr.push(Number(cumExp.toFixed(2)));
       incArr.push(Number(cumInc.toFixed(2)));
@@ -418,8 +419,8 @@ const cumulativeSeries = computed(() => {
     const incByDay = new Map<number, number>();
     for (const tx of scopedTransactions.value) {
       const day = Number(tx.date.slice(8, 10));
-      if (tx.type === 0) expByDay.set(day, (expByDay.get(day) || 0) + tx.amount);
-      if (tx.type === 1) incByDay.set(day, (incByDay.get(day) || 0) + tx.amount);
+      if (tx.type === 0) expByDay.set(day, (expByDay.get(day) || 0) + ledger.reportAmount(tx));
+      if (tx.type === 1) incByDay.set(day, (incByDay.get(day) || 0) + ledger.reportAmount(tx));
     }
     let cumExp = 0;
     let cumInc = 0;
@@ -457,8 +458,8 @@ const cumulativeSeries = computed(() => {
     const dayTxs = ledger.transactions.filter(
       (tx) => tx.date === key && selectedBookSet.value.has(tx.book || "默认账本")
     );
-    cumExp += dayTxs.filter((t) => t.type === 0).reduce((s, t) => s + t.amount, 0);
-    cumInc += dayTxs.filter((t) => t.type === 1).reduce((s, t) => s + t.amount, 0);
+    cumExp += dayTxs.filter((t) => t.type === 0).reduce((s, t) => s + ledger.reportAmount(t), 0);
+    cumInc += dayTxs.filter((t) => t.type === 1).reduce((s, t) => s + ledger.reportAmount(t), 0);
     labels.push(`${dt.getMonth() + 1}/${dt.getDate()}`);
     expArr.push(Number(cumExp.toFixed(2)));
     incArr.push(Number(cumInc.toFixed(2)));
@@ -557,7 +558,7 @@ const weekdayExpenses = computed(() => {
     if (tx.type !== 0) continue;
     const [y, m, d] = tx.date.split("-").map(Number);
     const idx = (new Date(y, m - 1, d).getDay() + 6) % 7;
-    sums[idx] = Number((sums[idx] + tx.amount).toFixed(2));
+    sums[idx] = Number((sums[idx] + ledger.reportAmount(tx)).toFixed(2));
   }
   return sums;
 });
@@ -576,7 +577,7 @@ const channelDistribution = computed(() => {
   for (const tx of scopedTransactions.value) {
     if (tx.type !== 0) continue;
     const cur = map.get(tx.account) || { amount: 0, count: 0 };
-    cur.amount += tx.amount;
+    cur.amount += ledger.reportAmount(tx);
     cur.count += 1;
     map.set(tx.account, cur);
   }
@@ -775,7 +776,7 @@ function renderDonutChart() {
         formatter(params: unknown) {
           const p = params as { name: string; value: number; percent: number };
           const color = drillType.value === 0 ? MONEY_COLORS.expense : MONEY_COLORS.income;
-          return `<div style="font-size:12px;color:#5e626b;margin-bottom:2px;">${p.name} (${p.percent}%)</div>
+          return `<div style="font-size:12px;color:#5e626b;margin-bottom:2px;">${echarts.format.encodeHTML(p.name)} (${p.percent}%)</div>
                   <strong style="color:${color};font-variant-numeric:tabular-nums;">${formatMoney(p.value)}</strong>`;
         },
       },
@@ -813,7 +814,7 @@ function renderSubBarChart() {
           const items = params as Array<{ dataIndex: number; value: number }>;
           const row = list[items[0]?.dataIndex ?? 0];
           if (!row) return "";
-          return `<div style="font-size:11px;color:#969aa3;margin-bottom:3px;">${row.parent} / ${row.name}</div>
+          return `<div style="font-size:11px;color:#969aa3;margin-bottom:3px;">${echarts.format.encodeHTML(row.parent)} / ${echarts.format.encodeHTML(row.name)}</div>
                   <strong style="color:${color};font-variant-numeric:tabular-nums;">${formatMoney(row.value)}</strong>`;
         },
       },
@@ -868,7 +869,7 @@ function renderWeekdayChart() {
           const items = params as Array<{ axisValueLabel: string; value: number }>;
           const item = items[0];
           if (!item) return "";
-          return `<div style="font-size:11px;color:#969aa3;margin-bottom:3px;">11月累计 · ${item.axisValueLabel}</div>
+          return `<div style="font-size:11px;color:#969aa3;margin-bottom:3px;">${periodLabel.value} · ${item.axisValueLabel}</div>
                   <strong style="color:${MONEY_COLORS.expense};font-variant-numeric:tabular-nums;">-${formatMoney(item.value)}</strong>`;
         },
       },
@@ -925,7 +926,7 @@ function renderTagChart() {
           if (!row) return "";
           const prefix = tagStatType.value === 0 ? "-" : "+";
           const valColor = tagStatType.value === 0 ? MONEY_COLORS.expense : MONEY_COLORS.income;
-          return `<div style="font-size:11.5px;color:#5e626b;margin-bottom:3px;">#${row.name} · ${row.count} 笔 (${row.share.toFixed(1)}%)</div>
+          return `<div style="font-size:11.5px;color:#5e626b;margin-bottom:3px;">#${echarts.format.encodeHTML(row.name)} · ${row.count} 笔 (${row.share.toFixed(1)}%)</div>
                   <strong style="color:${valColor};font-variant-numeric:tabular-nums;">${prefix}${formatMoney(row.amount)}</strong>`;
         },
       },
@@ -1325,7 +1326,7 @@ onUnmounted(() => {
               'amt-rp': tx.type === 3,
             }"
           >
-            {{ tx.type === 1 ? "+" : tx.type === 0 ? "-" : "" }}{{ formatMoney(tx.amount) }}
+            {{ tx.type === 1 ? "+" : tx.type === 0 ? "-" : "" }}{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}
           </strong>
         </li>
       </ul>

@@ -166,7 +166,7 @@
                     <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
                       <use :xlink:href="fromAccountMeta.path" />
                     </svg>
-                    <span class="account-trigger__name">{{ form.account }}</span>
+                    <span class="account-trigger__name">{{ form.account || "选择账户" }}</span>
                   </span>
                   <Down
                     theme="outline"
@@ -323,7 +323,7 @@
                     <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
                       <use :xlink:href="fromAccountMeta.path" />
                     </svg>
-                    <span class="account-trigger__name">{{ form.account }}</span>
+                    <span class="account-trigger__name">{{ form.account || "选择账户" }}</span>
                   </span>
                   <Down
                     theme="outline"
@@ -530,7 +530,7 @@
                     <svg v-if="fromAccountMeta" class="account-mini-svg" aria-hidden="true">
                       <use :xlink:href="fromAccountMeta.path" />
                     </svg>
-                    <span class="account-trigger__name">{{ form.account }}</span>
+                    <span class="account-trigger__name">{{ form.account || "选择账户" }}</span>
                   </span>
                   <Down
                     theme="outline"
@@ -696,11 +696,14 @@
               </div>
             </div>
 
+            <p v-if="submitError" class="record-submit-error" role="alert">{{ submitError }}</p>
             <div class="modal-footer">
               <button type="button" class="btn-secondary" @click="ledger.closeRecordModal()">
                 取消
               </button>
-              <button type="submit" class="btn-submit">保存账单</button>
+              <button type="submit" class="btn-submit" :disabled="ledger.savingWallet || ledger.resettingWallet">
+                {{ ledger.savingWallet ? "正在保存…" : "保存账单" }}
+              </button>
             </div>
           </form>
         </div>
@@ -710,6 +713,7 @@
 </template>
 
 <script setup lang="ts">
+import { walletToday } from "@/utils/walletDate";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
@@ -722,7 +726,8 @@ import {
 } from "@/store/ledger";
 
 const ledger = useLedgerStore();
-const TODAY_STR = "2026-11-29";
+const TODAY_STR = walletToday();
+const [todayYear, todayMonth] = TODAY_STR.split("-").map(Number);
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
 
 const typeOptions: { label: string; value: RecordType; tone: string }[] = [
@@ -732,6 +737,7 @@ const typeOptions: { label: string; value: RecordType; tone: string }[] = [
   { label: "还款", value: 3, tone: "repay" },
 ];
 
+const submitError = ref("");
 const form = reactive({
   type: 0 as RecordType,
   currency: ledger.baseCurrency as CurrencyCode,
@@ -760,8 +766,8 @@ const debtWrapRef = ref<HTMLElement | null>(null);
 
 const datePickerOpen = ref(false);
 const dateWrapRef = ref<HTMLElement | null>(null);
-const pickerYear = ref(2026);
-const pickerMonth = ref(11);
+const pickerYear = ref(todayYear);
+const pickerMonth = ref(todayMonth);
 
 const isFlowMode = computed(() => form.type === 2 || form.type === 3);
 
@@ -832,6 +838,7 @@ const convertedPreviewText = computed(() => {
   const numericAmount = Number.parseFloat(form.amountText);
   if (!Number.isFinite(numericAmount) || numericAmount <= 0) return "0.00";
   const converted = ledger.convertAmount(numericAmount, form.currency, ledger.baseCurrency);
+  if (!Number.isFinite(converted)) return "—";
   return converted.toLocaleString("zh-CN", {
     minimumFractionDigits: ledger.baseCurrency === "JPY" ? 0 : 2,
     maximumFractionDigits: ledger.baseCurrency === "JPY" ? 0 : 2,
@@ -1097,6 +1104,7 @@ watch(
     activeAccountMenu.value = null;
     currencyMenuOpen.value = false;
     if (!open) return;
+    submitError.value = "";
     const preset = ledger.recordPreset;
     form.type = preset?.type ?? 0;
     const defaultCat =
@@ -1114,12 +1122,13 @@ watch(
     form.icon = preset?.icon ?? matchedSub?.icon ?? matchedCat.icon;
     form.name = preset?.name ?? "";
     form.amountText = preset?.amount ? String(preset.amount) : "";
-    form.account = preset?.account ?? ledger.accounts[0]?.name ?? "微信钱包";
+    const presetAccount = ledger.accounts.find((account) => account.name === preset?.account);
+    form.account = presetAccount?.name ?? (preset?.requirePresetAccount ? "" : ledger.accounts[0]?.name ?? "");
     form.currency = preset?.currency ?? ledger.getAccountCurrency(form.account);
     const defaultDest = ledger.accounts.find((a) => a.name !== form.account);
-    form.toAccount = preset?.toAccount ?? defaultDest?.name ?? "招商银行";
-    form.debtAccount = preset?.debtAccount ?? ledger.debtAccounts[0]?.name ?? "招商银行信用卡";
-    form.date = ledger.selectedDate || TODAY_STR;
+    form.toAccount = preset?.toAccount ?? defaultDest?.name ?? "";
+    form.debtAccount = preset?.debtAccount ?? ledger.debtAccounts[0]?.name ?? "";
+    form.date = ledger.selectedDate || walletToday();
     form.remark = preset?.remark ?? "";
     form.tags = preset?.tags ? [...preset.tags] : [];
 
@@ -1132,69 +1141,89 @@ watch(
 );
 
 function submitRecord() {
-  const numericAmount = Number.parseFloat(form.amountText);
-  if (!Number.isFinite(numericAmount) || numericAmount <= 0) return;
-  const originalAmount = Number(numericAmount.toFixed(2));
+  if (ledger.savingWallet || ledger.resettingWallet) return;
+  submitError.value = "";
+  const originalAmount = Number(form.amountText);
+  if (!Number.isFinite(originalAmount) || originalAmount <= 0 || originalAmount > 1e12) {
+    submitError.value = "请输入有效金额。";
+    return;
+  }
+  if (!fromAccountMeta.value) {
+    submitError.value = "请选择账户。可以在「设置 › 账户设置」中添加。";
+    return;
+  }
+  if (form.type === 2 && (!toAccountMeta.value || form.account === form.toAccount)) {
+    submitError.value = "请选择不同的转出和转入账户。";
+    return;
+  }
+  if (form.type === 3 && !selectedDebtMeta.value) {
+    submitError.value = "请选择要还款的信用账户。";
+    return;
+  }
+
   const isForeign = form.currency !== ledger.baseCurrency;
-  const amount = isForeign
-    ? Number(ledger.convertAmount(originalAmount, form.currency, ledger.baseCurrency).toFixed(2))
-    : originalAmount;
-  const currencyMeta = {
+  const amount = ledger.convertAmount(originalAmount, form.currency, ledger.baseCurrency);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
+    submitError.value = "当前币种缺少可用汇率，请同步汇率后重试。";
+    return;
+  }
+
+  const base = {
+    amount,
     currency: ledger.baseCurrency,
     originalAmount,
     originalCurrency: form.currency,
     tags: [...form.tags],
+    account: form.account,
+    date: form.date,
   };
   const foreignTag = isForeign
     ? ` · 原币 ${selectedCurrencyMeta.value.symbol}${originalAmount.toLocaleString("zh-CN")} ${form.currency}`
     : "";
 
+  let saved: boolean;
   if (form.type === 2) {
-    ledger.addTransaction({
+    saved = ledger.addTransaction({
+      ...base,
       type: 2,
-      amount,
-      ...currencyMeta,
       category: "转账",
       icon: "#icon-zhuanzhang",
       name: form.name || "账户转账",
-      account: form.account,
       toAccount: form.toAccount,
-      date: form.date,
       remark: (form.remark || `${form.account} 转入 ${form.toAccount}`) + foreignTag,
     });
   } else if (form.type === 3) {
-    ledger.addTransaction({
+    saved = ledger.addTransaction({
+      ...base,
       type: 3,
-      amount,
-      ...currencyMeta,
       category: "还款",
       icon: "#icon-duizhangdan",
       name: form.name || `${form.debtAccount}还款`,
-      account: form.account,
       debtAccount: form.debtAccount,
-      date: form.date,
       remark: (form.remark || `${form.account} 还款 ${form.debtAccount}`) + foreignTag,
     });
   } else {
-    ledger.addTransaction({
+    saved = ledger.addTransaction({
+      ...base,
       type: form.type,
-      amount,
-      ...currencyMeta,
       category: form.category,
       subCategory: form.subCategory || form.category,
       icon: form.icon,
       name: form.name || form.subCategory || form.category,
-      account: form.account,
-      date: form.date,
       remark: (form.remark || `${form.account} · ${form.subCategory || form.category}`) + foreignTag,
     });
   }
-
-  ledger.closeRecordModal();
+  if (saved) ledger.closeRecordModal();
+  else submitError.value = "账户币种缺少可用汇率，请同步汇率后重试。";
 }
 </script>
 
 <style scoped lang="scss">
+.record-submit-error {
+  margin: 0;
+  color: var(--ht-accent);
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

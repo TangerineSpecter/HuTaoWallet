@@ -45,3 +45,25 @@ export const transactions = sqliteTable('transactions', {
       AND ${table.fromAccountId} <> ${table.toAccountId} AND ${table.categoryId} IS NULL)
   `),
 ])
+
+// Each resource is replaced atomically with the other resources changed by a UI action.
+export const walletResources = sqliteTable('wallet_resources', {
+  name: text('name').primaryKey(),
+  value: text('value').notNull(),
+}, (table) => [
+  check('wallet_resources_valid_json', sql`json_valid(${table.value})`),
+])
+
+export const walletVersion = sqliteTable('wallet_version', {
+  id: integer('id').primaryKey(),
+  revision: integer('revision').notNull(),
+}, (table) => [
+  check('wallet_version_singleton', sql`${table.id} = 1 AND ${table.revision} >= 0`),
+])
+
+export const exchangeRates = sqliteTable('exchange_rates', {
+  code: text('code').primaryKey(),
+  rateToCny: text('rate_to_cny').notNull(),
+  quotedOn: text('quoted_on').notNull(),
+  syncedAt: text('synced_at').notNull(),
+})
