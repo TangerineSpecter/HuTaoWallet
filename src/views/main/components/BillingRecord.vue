@@ -13,7 +13,7 @@
       </defs>
     </svg>
     <div class="record-head">
-      <h2>近期账单</h2>
+      <h2>近期账单 <router-link class="all-records" to="/records">全量流水</router-link></h2>
       <div class="mini-filter" role="group" aria-label="筛选账单类型">
         <button
           v-for="tab in filterTabs"
@@ -237,6 +237,7 @@ function amountPrefix(type: RecordType) {
 </script>
 
 <style scoped lang="scss">
+.all-records { font-size: 12px; margin-inline-start: 4px; color: var(--ht-ink-secondary); white-space: nowrap; }
 .tx-actions {
   display: flex;
   justify-content: flex-end;

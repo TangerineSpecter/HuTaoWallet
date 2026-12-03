@@ -25,7 +25,7 @@ try {
     sqlite.close()
   })
   const refreshAfterReset = registerExchangeRates(app, sqlite)
-  registerWalletRoutes(app, sqlite, refreshAfterReset)
+  registerWalletRoutes(app, sqlite, refreshAfterReset, path)
   app.log.info({ databasePath: path }, 'SQLite 已就绪')
 
   await app.listen({ host: '127.0.0.1', port })

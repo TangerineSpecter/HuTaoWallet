@@ -669,7 +669,11 @@ function submitAccountForm() {
           : undefined,
     });
     if (!ok) {
-      accountModal.error = "同组内已存在同名账户";
+      const card = ledger.debtAccounts.find(item => item.id === editingAccount.value?.id);
+      accountModal.error = card && card.currency !== accountForm.currency &&
+        (card.billing?.statements.length || card.billing?.installments.length)
+        ? "该账户有已录入的账单或分期，暂不能更换币种。"
+        : "已存在同名账户。";
       return;
     }
     accountNotice.value = `已更新账户「${cleanName}（主货币 ${accountForm.currency}）」`;
@@ -831,11 +835,14 @@ const resetDialog = ref<HTMLDialogElement | null>(null);
 const resetNotice = ref("");
 const resetError = ref("");
 const resetText = ref("");
+const resetBackups = ref(false);
+const backupPanelKey = ref(0);
 
 function openResetDialog() {
   resetNotice.value = "";
   resetError.value = "";
   resetText.value = "";
+  resetBackups.value = false;
   resetDialog.value?.showModal();
 }
 
@@ -843,9 +850,10 @@ async function confirmReset() {
   if (resetText.value !== "重置" || ledger.resettingWallet) return;
   resetError.value = "";
   try {
-    if (await ledger.resetWallet()) {
+    if (await ledger.resetWallet(resetBackups.value)) {
+      backupPanelKey.value++;
       resetDialog.value?.close();
-      resetNotice.value = "数据已重置，可以开始重新记账。";
+      resetNotice.value = resetBackups.value ? "数据已重置，本地备份已清除。" : "数据已重置，可以开始重新记账。";
     }
   } catch (error) {
     resetError.value = (error as Error).message;
@@ -1217,10 +1225,10 @@ onUnmounted(() => {
           </ul>
         </WalletPanel>
 
-        <WalletBackup />
+        <WalletBackup :key="backupPanelKey" />
 
         <WalletPanel title="重置数据">
-          <p class="preview-note">永久清空全部账本、交易记录、账户、标签、预算、提醒及自定义设置。</p>
+          <p class="preview-note">清空所有账本、交易记录、账户、标签、预算、提醒及自定义设置。</p>
           <button type="button" class="ghost-btn reset-trigger reset-start" @click="openResetDialog">重置所有数据</button>
           <p v-if="resetNotice" class="inline-notice" role="status">{{ resetNotice }}</p>
         </WalletPanel>
@@ -2461,7 +2469,14 @@ onUnmounted(() => {
     >
       <form class="reset-form" @submit.prevent="confirmReset">
         <h2 id="reset-title">重置所有数据</h2>
-        <p>清除后无法恢复。将生成一个空的默认账本。</p>
+        <p>当前数据将被清空，并生成一个空的默认账本。</p>
+        <template v-if="!isMockMode">
+          <p>默认保留每日备份和恢复前快照。已下载或上传到远端的备份仍可用于恢复。</p>
+          <label class="reset-backups">
+            <input v-model="resetBackups" type="checkbox" :disabled="ledger.resettingWallet" />
+            同时永久删除本地备份和恢复前快照
+          </label>
+        </template>
         <label class="field-group">
           <span class="field-label">输入「重置」确认</span>
           <input v-model="resetText" class="ht-input" type="text" autocomplete="off" :disabled="ledger.resettingWallet" autofocus />
@@ -3815,6 +3830,13 @@ input[type="number"] {
   p {
     color: var(--ht-ink-secondary);
   }
+}
+
+.reset-backups {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  input { accent-color: var(--ht-accent); }
 }
 
 .reset-actions {

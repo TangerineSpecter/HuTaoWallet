@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3'
 import type { FastifyInstance } from 'fastify'
+import { registerWalletArchives } from './walletArchives.js'
 import { backupRestoreSchema, patchSchema, resetSchema, resourceSchemas } from './walletSchemas.js'
 
 import { runPeriodicRules, shanghaiToday, type PeriodicRule } from './walletSchedule.js'
@@ -140,13 +141,22 @@ function applyRecordChanges(records: Array<RecordLink & { date: string }>, chang
 function validateLinks(resources: Resources) {
   const books = resources.books as Named[]
   const tags = resources.tags as Named[]
-  const { assets, debts } = resources.accounts as { assets: Named[]; debts: Named[] }
+  const { assets, debts } = resources.accounts as { assets: Named[]; debts: Array<Named & { billing?: {
+    statements: Array<{ closedOn: string; dueOn: string }>; installments: Array<{ id: string }>
+  } }> }
   const records = resources.records as RecordLink[]
   for (const collection of [books, tags, [...assets, ...debts]]) {
     if (new Set(collection.map(item => item.id)).size !== collection.length ||
         new Set(collection.map(item => item.name)).size !== collection.length) {
       return '名称或 ID 已存在'
     }
+  }
+  for (const debt of debts) {
+    const billing = debt.billing
+    if (!billing) continue
+    if (new Set(billing.statements.map(item => item.closedOn)).size !== billing.statements.length ||
+        billing.statements.some(item => item.dueOn <= item.closedOn)) return '信用卡账单日期无效或重复'
+    if (new Set(billing.installments.map(item => item.id)).size !== billing.installments.length) return '分期计划 ID 重复'
   }
   if (new Set(records.map(record => record.id)).size !== records.length) return '记录 ID 已存在'
   const occurrences = records.flatMap(record => record.occurrence ? [record.occurrence] : [])
@@ -179,7 +189,7 @@ function validateLinks(resources: Resources) {
   }
 }
 
-export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Database, onReset: () => void) {
+export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Database, onReset: () => void, databasePath: string) {
   const store = sqlite.prepare<[string, string]>(`
     INSERT INTO wallet_resources (name, value) VALUES (?, ?)
     ON CONFLICT(name) DO UPDATE SET value = excluded.value
@@ -216,7 +226,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
     return { revision: revision + 1 }
   })
 
-  const reset = sqlite.transaction((revision: number) => {
+  const reset = sqlite.transaction((revision: number, clearBackups: boolean) => {
     if (getVersion.get()!.revision !== revision) return false
     sqlite.exec(`
       DELETE FROM wallet_resources;
@@ -226,6 +236,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
       DELETE FROM exchange_rates;
     `)
     advanceVersion.run()
+    if (clearBackups) archives.clearLocalBackups()
     return true
   })
 
@@ -261,6 +272,8 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
   })
   app.addHook('preClose', async () => clearInterval(schedule))
 
+  const archives = registerWalletArchives(app, databasePath, read)
+
   app.get(`${prefix}/wallet`, async (request, reply) => {
     const etag = `"wallet-${getVersion.get()!.revision}"`
     reply.header('Cache-Control', 'no-store').header('ETag', etag)
@@ -284,19 +297,37 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
   )
   app.post<{ Body: { revision: number; version: 1; resources: Resources } }>(
     `${prefix}/wallet/restore`, { bodyLimit: 32 * 1024 * 1024, schema: { body: backupRestoreSchema } },
-    async ({ body }, reply) => {
+    async ({ body }, reply) => archives.serialize(async () => {
+      const current = read()
+      if (current.revision !== body.revision) return reply.code(409).send({ message: '账本已更新，请载入最新数据后再恢复' })
+      const message = validateLinks(body.resources)
+      if (message) return reply.code(422).send({ message })
+      try {
+        await archives.saveRecovery(current.resources)
+      } catch {
+        return reply.code(500).send({ message: '无法保存恢复前备份，请检查磁盘可用空间和权限。' })
+      }
       const result = update.immediate(body.revision, body.resources)
       if (result.conflict) return reply.code(409).send({ message: '账本已更新，请载入最新数据后再恢复' })
       if (result.message) return reply.code(422).send({ message: result.message })
       return read()
-    },
+    }),
   )
-  app.post<{ Body: { revision: number; confirm: 'RESET' } }>(
+  app.post<{ Body: { revision: number; confirm: 'RESET'; clearLocalBackups?: boolean } }>(
     `${prefix}/settings/reset`, { schema: { body: resetSchema } },
-    async ({ body }, reply) => {
-      if (!reset.immediate(body.revision)) return reply.code(409).send({ message: '数据已更新，请重新确认重置' })
+    async ({ body }, reply) => archives.serialize(() => {
+      try {
+        if (!reset.immediate(body.revision, body.clearLocalBackups === true)) {
+          return reply.code(409).send({ message: '数据已更新，请重新确认重置' })
+        }
+      } catch (error) {
+        app.log.error({ err: error }, '重置账本失败')
+        return reply.code(500).send({ message: body.clearLocalBackups
+          ? '重置失败，当前账本仍保留。请检查本地备份目录权限后重试。'
+          : '重置账本失败，请重试。' })
+      }
       onReset()
       return read()
-    },
+    }),
   )
 }

@@ -21,6 +21,15 @@ const category = object({
   subCategories: list(object({ name, icon: name })),
 })
 const account = { id: name, name, remark: text, path: name, balance: money, currency }
+const maxCents = { type: 'integer', minimum: 0, maximum: 1e14 }
+const billing = object({
+  closingDay: monthDay,
+  statements: list(object({ closedOn: date, dueOn: date, amountCents: maxCents })),
+  installments: list(object({
+    id: name, name, firstDueOn: date, months: { type: 'integer', minimum: 2, maximum: 120 },
+    principalCents: { ...maxCents, minimum: 1 }, feeCents: maxCents,
+  })),
+})
 const record = object({
   id: name, book: name, date, category: name, subCategory: text, tags: list(name),
   name, remark: { type: 'string' }, account: name, toAccount: name, debtAccount: name,
@@ -41,7 +50,7 @@ export const resourceSchemas = {
       ...account, type: choices('电子钱包', '储蓄卡', '充值账户', '理财账户'),
       category: choices('资金账户', '充值账户', '理财账户'), money: text,
     }, ['money'])),
-    debts: list(object({ ...account, category: choices('信用账户'), repayDay: monthDay, repayTrackedOn: date }, ['repayDay', 'repayTrackedOn'])),
+    debts: list(object({ ...account, category: choices('信用账户'), repayDay: monthDay, repayTrackedOn: date, billing }, ['repayDay', 'repayTrackedOn', 'billing'])),
   }),
   reminders: list(object({
     id: name, bank: name, icon: name, statementLabel: text, dueLabel: text,
@@ -89,7 +98,7 @@ export const patchSchema = {
     { required: ['changes'], properties: { changes: { type: 'object', minProperties: 1 } } },
   ],
 }
-export const resetSchema = object({ revision: revisionSchema, confirm: choices('RESET') })
+export const resetSchema = object({ revision: revisionSchema, confirm: choices('RESET'), clearLocalBackups: bool }, ['clearLocalBackups'])
 
 const backupResources = object(resourceSchemas)
 export const backupRestoreSchema = object({ revision: revisionSchema, version: choices(1), resources: backupResources })

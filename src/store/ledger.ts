@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import api from "@/api/api";
 import { isMockMode } from "@/mock";
 import { daysUntil, monthlyDueDate, runPeriodicRules, shiftMonth, type PeriodicRule } from "../../server/src/walletSchedule";
+import { nextMonthlyDate, statementProgress, type CreditBilling, type CreditStatement } from "@/utils/creditBilling";
 import { walletToday } from "@/utils/walletDate";
 import { billingRules } from "@/views/walletDemoData";
 import { allAccountIconPresets } from "@/components/wallet/accountIcons";
@@ -67,6 +68,7 @@ export interface DebtAccount {
   category: "信用账户";
   repayDay?: number;
   repayTrackedOn?: string;
+  billing?: CreditBilling;
   balance: number;
   currency: CurrencyCode;
 }
@@ -1124,14 +1126,24 @@ export const useLedgerStore = defineStore("ledger", () => {
       return dates;
     }
     for (const account of debtAccounts.value) {
+      const statement = account.billing?.statements.filter(item => item.closedOn <= today.value)
+        .reduce<CreditStatement | undefined>(
+          (latest, item) => !latest || item.closedOn > latest.closedOn ? item : latest, undefined);
+      const statementRemaining = statement ? statementProgress(statement, account, transactions.value, today.value).remaining : 0;
+      if (statement && statementRemaining && daysUntil(today.value, statement.dueOn) <= 1) {
+        append(`credit/${account.id}/statement/${statement.closedOn}`, account.name, account.path,
+          statement.dueOn, statementRemaining / 100, account.currency, "信用卡账单", { creditAccount: account.name });
+      }
       if (!account.repayDay || account.balance <= 0) continue;
+      const coveredThrough = statement ? nextMonthlyDate(statement.closedOn, account.repayDay).slice(0, 7) : "";
       const newCharges = transactions.value.flatMap(tx => {
         const cents = tx.balanceEffects?.find(effect => effect.accountId === account.id)?.cents;
         return cents && cents > 0 ? [{ date: tx.date, cents }] : [];
       });
       for (const { period, due } of upcomingDates(account.repayDay, account.repayTrackedOn)) {
+        if (period <= coveredThrough) continue;
         const laterCharges = newCharges.reduce((sum, charge) => charge.date > due ? sum + charge.cents : sum, 0);
-        const amount = (Math.round(account.balance * 100) - laterCharges) / 100;
+        const amount = (Math.round(account.balance * 100) - laterCharges - statementRemaining) / 100;
         if (amount <= 0) continue;
         if (append(`credit/${account.id}/${period}`, account.name, account.path, due, amount, account.currency,
           "信用账户还款", { creditAccount: account.name })) break;
@@ -1289,6 +1301,11 @@ export const useLedgerStore = defineStore("ledger", () => {
     }
   }
 
+  async function revisionForSync() {
+    if (!await saveWallet()) throw new Error("请先解决本地账本保存错误。");
+    return revision;
+  }
+
   function createBackup(): Backup {
     const resources = JSON.parse(JSON.stringify(walletResources())) as Resources;
     resources.records = resources.records.map(tx => ({
@@ -1429,7 +1446,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     }
   }
 
-  async function resetWallet() {
+  async function resetWallet(clearLocalBackups = false) {
     if (resettingWallet.value || walletConflict.value) return false;
     resettingWallet.value = true;
     rateResetSequence++;
@@ -1446,7 +1463,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       } else {
         // Discard unsaved edits. Any in-flight write must settle before the reset.
         await pendingSave;
-        const { data } = await api.post<Snapshot>("/settings/reset", { revision, confirm: "RESET" }, { timeout: 8000 });
+        const { data } = await api.post<Snapshot>("/settings/reset", { revision, confirm: "RESET", clearLocalBackups }, { timeout: 30_000 });
         applySnapshot(data);
       }
       marketRates.value = { source: "Frankfurter", syncedAt: null, rates: [] };
@@ -2169,7 +2186,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       return true;
     }
     const debt = debtAccounts.value.find((d) => d.id === id);
-    if (!debt) return false;
+    if (!debt || (debt.currency !== currency && (debt.billing?.statements.length || debt.billing?.installments.length))) return false;
     debt.currency = currency;
     return true;
   }
@@ -2193,6 +2210,8 @@ export const useLedgerStore = defineStore("ledger", () => {
       group === "asset" ? accounts.value : debtAccounts.value;
     const target = list.find((item) => item.id === id);
     if (!target) return false;
+    if (target.category === "信用账户" && target.currency !== payload.currency &&
+      (target.billing?.statements.length || target.billing?.installments.length)) return false;
     if ([...accounts.value, ...debtAccounts.value].some((item) => item.id !== id && item.name === cleanName)) return false;
 
     const oldName = target.name;
@@ -2404,6 +2423,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     refreshWalletDay,
     refreshScheduledWallet,
     createBackup,
+    revisionForSync,
     readBackup,
     restoreBackup,
     walletReady,

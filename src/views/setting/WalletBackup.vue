@@ -2,10 +2,13 @@
 import { computed, ref } from "vue";
 import WalletDialog from "@/components/wallet/WalletDialog.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
+import WalletArchives from "@/views/setting/WalletArchives.vue";
+import { isMockMode } from "@/mock";
 import { useLedgerStore } from "@/store/ledger";
 
 const ledger = useLedgerStore();
 const pending = ref<Awaited<ReturnType<typeof ledger.readBackup>> | null>(null);
+const archiveRefresh = ref(0);
 const importing = ref(false);
 const notice = ref("");
 const fileError = ref("");
@@ -46,9 +49,11 @@ async function restore() {
   importing.value = true;
   restoreError.value = "";
   try {
+    if (!isMockMode) await ledger.revisionForSync();
     await ledger.restoreBackup(pending.value);
     pending.value = null;
     notice.value = "账本已恢复。";
+    archiveRefresh.value++;
   } catch (error) {
     restoreError.value = error instanceof Error ? error.message : "恢复失败。";
   } finally {
@@ -76,7 +81,7 @@ async function restore() {
           备份包含 {{ pending.resources.books.length }} 个账本、{{ pending.resources.records.length }} 笔流水和
           {{ pending.resources.accounts.assets.length + pending.resources.accounts.debts.length }} 个账户。
         </p>
-        <p class="wallet-dialog-note">恢复会覆盖当前账本。需要保留当前数据时，可先下载一份备份。</p>
+        <p class="wallet-dialog-note">恢复会覆盖当前账本。<template v-if="!isMockMode">后端会先保留一份恢复前备份。</template></p>
         <p v-if="restoreError" class="wallet-dialog-error" role="alert">{{ restoreError }}</p>
         <div class="wallet-dialog-actions">
           <button class="ht-btn" type="button" :disabled="importing" @click="downloadBackup">下载当前备份</button>
@@ -86,6 +91,7 @@ async function restore() {
       </div>
     </WalletDialog>
   </WalletPanel>
+  <WalletArchives v-if="!isMockMode" :key="archiveRefresh" @restore="pending = $event; restoreError = ''; fileError = ''; notice = ''" />
 </template>
 
 <style scoped lang="scss">

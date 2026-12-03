@@ -2,6 +2,7 @@
 import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { Check, Down } from "@icon-park/vue-next";
+import CreditBilling from "./CreditBilling.vue";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import { useLedgerStore, type AccountCategory, type CurrencyCode } from "@/store/ledger";
@@ -17,6 +18,13 @@ const categoryFilters: readonly ("全部" | AccountCategory)[] = [
 ];
 const activeCategory = ref<(typeof categoryFilters)[number]>("全部");
 
+function jumpToBilling() {
+  const section = document.getElementById("credit-billing");
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: "start" });
+}
+
+const currencyError = ref("");
 const openCurrencyId = ref<string | null>(null);
 const rowRefs = new Map<string, HTMLElement>();
 
@@ -33,7 +41,7 @@ function toggleRowCurrency(id: string) {
 }
 
 function pickRowCurrency(kind: "asset" | "debt", id: string, code: CurrencyCode) {
-  ledger.updateAccountCurrency(kind, id, code);
+  currencyError.value = ledger.updateAccountCurrency(kind, id, code) ? "" : "该账户有已录入的账单或分期，暂不能更换币种。";
   openCurrencyId.value = null;
 }
 
@@ -238,6 +246,9 @@ onUnmounted(() => {
       <router-link :to="{ path: '/setting', query: { tab: 'accounts' } }" class="action-pill action-pill--neutral">
         账户设置
       </router-link>
+      <button type="button" class="action-pill action-pill--neutral" @click="jumpToBilling">
+        账单与分期
+      </button>
       <button type="button" class="action-pill action-pill--transfer" @click="ledger.openRecordModal({ type: 2 })">
         账户转账
       </button>
@@ -246,6 +257,7 @@ onUnmounted(() => {
       </button>
     </template>
 
+    <p v-if="currencyError" class="wallet-dialog-error" role="alert">{{ currencyError }}</p>
     <!-- 资产概览主面板 -->
     <WalletPanel title="资产概览" :subtitle="`按设置汇率折合主货币 ${ledger.baseCurrency} 汇总`">
       <div class="net-hero">
@@ -497,6 +509,7 @@ onUnmounted(() => {
         </div>
       </WalletPanel>
     </div>
+    <CreditBilling />
   </WalletPage>
 </template>
 
