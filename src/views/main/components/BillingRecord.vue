@@ -84,7 +84,13 @@
                 {{ amountPrefix(tx.type) }}{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}
               </div>
               <div
-                v-if="tx.originalCurrency && tx.originalAmount && tx.originalCurrency !== ledger.baseCurrency"
+                v-if="tx.transferExchange"
+                class="tx-origin-currency tnum"
+              >
+                到账 <span class="transfer-credit-amount">{{ ledger.formatCurrency(ledger.transferReceivedAmount(tx) ?? NaN, tx.transferExchange.toCurrency) }}</span>
+              </div>
+              <div
+                v-else-if="tx.originalCurrency && tx.originalAmount && tx.originalCurrency !== ledger.baseCurrency"
                 class="tx-origin-currency tnum"
               >
                 原币 {{ tx.originalAmount.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) }} {{ tx.originalCurrency }}
@@ -511,6 +517,10 @@ function amountPrefix(type: RecordType) {
   font-size: 10.5px;
   color: var(--ht-ink-muted);
   white-space: nowrap;
+}
+
+.transfer-credit-amount {
+  color: var(--ht-money-transfer);
 }
 
 .tx-amount {

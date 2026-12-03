@@ -11,6 +11,7 @@ import { allAccountIconPresets } from "@/components/wallet/accountIcons";
 import { allCategoryIconPresets } from "@/components/wallet/categoryIcons";
 import { MONEY_COLORS } from "@/styles/moneyColors";
 import { assetsList } from "@/views/main/components/assetsData";
+import { convertToAccountCents, currencyUnitCents, toAccountCents, transferCreditCents, type TransferExchange } from "../../server/src/walletMoney";
 
 export type RecordType = 0 | 1 | 2 | 3; // 0: 支出, 1: 收入, 2: 转账, 3: 还款
 
@@ -30,6 +31,9 @@ export interface LedgerTransaction {
   currency?: CurrencyCode;
   originalAmount?: number;
   originalCurrency?: CurrencyCode;
+  exchangeRate?: number; // 1 unit of originalCurrency in currency
+  transferExchange?: TransferExchange;
+  balanceAdjustment?: "balance-only" | "cash-flow";
   type: RecordType;
   icon: string;
   occurrence?: string;
@@ -37,7 +41,11 @@ export interface LedgerTransaction {
   repaymentRequestedCents?: number;
 }
 
-interface BalanceEffect { accountId: string; cents: number }
+interface BalanceEffect {
+  accountId: string;
+  cents: number;
+  rateFromEntry?: number;
+}
 
 export interface LedgerTag {
   id: string;
@@ -950,7 +958,10 @@ export const useLedgerStore = defineStore("ledger", () => {
 
   function formatCurrency(amount: number, code: CurrencyCode = baseCurrency.value) {
     if (!Number.isFinite(amount)) return "—";
-    return new Intl.NumberFormat("zh-CN", { style: "currency", currency: code }).format(amount);
+    const options: Intl.NumberFormatOptions = { style: "currency", currency: code };
+    // Older records may have fractional balances in currencies normally displayed as whole units.
+    if (toAccountCents(amount) % currencyUnitCents(code)) options.maximumFractionDigits = 2;
+    return new Intl.NumberFormat("zh-CN", options).format(amount);
   }
 
   const accounts = ref<AssetAccount[]>([
@@ -1030,13 +1041,13 @@ export const useLedgerStore = defineStore("ledger", () => {
       currency: "CNY",
     },
   ]);
-  const creditDebt = computed(() =>
-    Number(
-      debtAccounts.value
-        .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), 0)
-        .toFixed(2)
-    )
-  );
+  const creditDebt = computed(() => Number(debtAccounts.value
+    .filter(item => item.balance > 0)
+    .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), 0)
+    .toFixed(2)));
+  const creditOverpayment = computed(() => debtAccounts.value
+    .filter(item => item.balance < 0)
+    .reduce((sum, item) => sum + convertAmount(-item.balance, item.currency, baseCurrency.value), 0));
   const monthlyBudget = ref(8000);
   const bookList = ref<BookMeta[]>([
     { id: "book-1", name: "默认账本", description: "个人日常收支与全资产主力账本", currency: "CNY" },
@@ -1078,7 +1089,8 @@ export const useLedgerStore = defineStore("ledger", () => {
   const sidebarCollapsed = ref(false);
 
   const transactions = ref<LedgerTransaction[]>([...initialTransactions]);
-  const currentBookTransactions = computed(() => transactions.value.filter(
+  const reportTransactions = computed(() => transactions.value.filter(tx => tx.balanceAdjustment !== "balance-only"));
+  const currentBookTransactions = computed(() => reportTransactions.value.filter(
     (tx) => (tx.book || "默认账本") === currentBook.value
   ));
 
@@ -1086,6 +1098,10 @@ export const useLedgerStore = defineStore("ledger", () => {
     return tx.currency === baseCurrency.value
       ? tx.amount
       : convertAmount(tx.amount, tx.currency || "CNY", baseCurrency.value);
+  }
+
+  function transferReceivedAmount(tx: LedgerTransaction) {
+    return tx.transferExchange ? transferCreditCents(tx.amount, tx.transferExchange) / 100 : undefined;
   }
   const reminders = ref<LedgerReminder[]>([...initialReminders]);
   const tags = ref<LedgerTag[]>(initialTags.map((t) => ({ ...t })));
@@ -1510,7 +1526,7 @@ export const useLedgerStore = defineStore("ledger", () => {
   const totalAssets = computed(() =>
     Number(
       accounts.value
-        .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), 0)
+        .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), creditOverpayment.value)
         .toFixed(2)
     )
   );
@@ -1622,7 +1638,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       { name: string; value: number; children: Map<string, number> }
     >();
 
-    for (const tx of transactions.value) {
+    for (const tx of reportTransactions.value) {
       if (tx.type !== targetType) continue;
       if (datePrefix && !tx.date.startsWith(datePrefix)) continue;
       if (allowedBooks && !allowedBooks.has(tx.book || "默认账本")) continue;
@@ -1796,91 +1812,60 @@ export const useLedgerStore = defineStore("ledger", () => {
   }
 
   function openTransactionEdit(tx: LedgerTransaction) {
+    if (tx.balanceAdjustment === "balance-only") return;
     const originalCurrency = tx.originalCurrency ?? tx.currency ?? "CNY";
     openRecordModal({ ...tx, editId: tx.id, amount: tx.originalAmount ?? tx.amount,
       currency: originalCurrency, requirePresetAccount: true, subCategory: tx.subCategory ?? "" });
   }
 
-  function transactionEffects(tx: LedgerTransaction) {
-    const source = [...accounts.value, ...debtAccounts.value].find(account => account.name === tx.account);
-    const target = tx.type === 2 ? [...accounts.value, ...debtAccounts.value].find(account => account.name === tx.toAccount)
+  function transactionEffects(tx: LedgerTransaction, previous?: LedgerTransaction) {
+    const allAccounts = [...accounts.value, ...debtAccounts.value];
+    const source = allAccounts.find(account => account.name === tx.account);
+    const target = tx.type === 2 ? allAccounts.find(account => account.name === tx.toAccount)
       : tx.type === 3 ? debtAccounts.value.find(account => account.name === tx.debtAccount) : undefined;
     if (!source || source === target || ((tx.type === 2 || tx.type === 3) && !target)) return;
-    const sourceCurrency = tx.originalCurrency ?? tx.currency ?? "CNY";
-    const amount = tx.originalAmount ?? tx.amount;
-    const centsIn = (account: AssetAccount | DebtAccount) => Math.round(convertAmount(amount, sourceCurrency, account.currency) * 100);
-    const sourceSign = (tx.type === 1 ? 1 : -1) * (source.category === "信用账户" ? -1 : 1);
-    const changes = [{ accountId: source.id, cents: centsIn(source) * sourceSign }];
-    if (target) changes.push({ accountId: target.id, cents: centsIn(target) * (target.category === "信用账户" ? -1 : 1) });
-    if (changes.every(effect => Number.isSafeInteger(effect.cents))) return changes;
-  }
 
-  function replayDebtChanges(before: LedgerTransaction[], after: LedgerTransaction[], changedAccounts: Set<string>) {
-    const debts = debtAccounts.value.filter(account => changedAccounts.has(account.id));
-    const balances = new Map(debts.map(account => [account.id, Math.round(account.balance * 100)]));
-    if (!debts.length) return balances;
-
-    // Both lists are newest first. Their shared older part already has the correct effects.
-    let oldEnd = before.length;
-    let newEnd = after.length;
-    while (oldEnd && newEnd && before[oldEnd - 1] === after[newEnd - 1]) {
-      oldEnd--;
-      newEnd--;
-    }
-    const debtIds = new Map(debts.map(account => [account.name, account.id]));
-    function touchesDebt(tx: LedgerTransaction) {
-      return [tx.account, tx.toAccount, tx.debtAccount].some(name => name !== undefined && debtIds.has(name));
-    }
-    const knownRequests = new Map<LedgerTransaction, number>();
-    for (let index = 0; index < oldEnd; index++) {
-      const tx = before[index];
-      if (!touchesDebt(tx)) continue;
-      const effects = tx.balanceEffects ?? transactionEffects(tx);
-      if (!effects) return;
-      for (const { accountId, cents } of effects) {
-        const balance = balances.get(accountId);
-        if (balance === undefined) continue;
-        if (tx.type === 3 && tx.debtAccount && accountId === debtIds.get(tx.debtAccount) &&
-          balance > 0 && cents < 0 && tx.balanceEffects) {
-          // A remaining debt proves the original repayment was below the cap.
-          knownRequests.set(tx, -cents);
-        }
-        balances.set(accountId, balance - cents);
-      }
+    const exchange = tx.transferExchange;
+    if (exchange) {
+      if (tx.type !== 2 || !target || exchange.fromCurrency !== source.currency || exchange.toCurrency !== target.currency ||
+          source.currency === target.currency || tx.currency !== source.currency) return;
+      const sent = toAccountCents(tx.amount);
+      const received = transferCreditCents(tx.amount, exchange);
+      if (sent / 100 !== tx.amount || !Number.isSafeInteger(received) || received <= 0 || received > 1e14) return;
+      return [
+        { accountId: source.id, cents: sent * (source.category === "信用账户" ? 1 : -1) },
+        { accountId: target.id, cents: received * (target.category === "信用账户" ? -1 : 1) },
+      ];
     }
 
-    for (let index = newEnd - 1; index >= 0; index--) {
-      const tx = after[index];
-      if (!touchesDebt(tx)) continue;
-      const effects = tx.balanceEffects ?? transactionEffects(tx);
-      if (!effects) return;
-      const target = tx.type === 3 && tx.debtAccount ? debtIds.get(tx.debtAccount) : undefined;
-      let requested = tx.repaymentRequestedCents ?? knownRequests.get(tx);
-      if (target && requested === undefined) {
-        // Earlier records stored only the effective change. Reconstruct the requested amount if the rate is available.
-        const nominal = transactionEffects(tx)?.find(effect => effect.accountId === target);
-        const effective = effects.find(effect => effect.accountId === target);
-        const converted = nominal?.cents ?? effective?.cents;
-        if (converted === undefined) return;
-        requested = Math.max(0, -converted, -(effective?.cents ?? 0));
+    const entryCurrency = tx.currency ?? "CNY";
+    const originalCurrency = tx.originalCurrency ?? entryCurrency;
+    const originalAmount = tx.originalAmount ?? tx.amount;
+    const historical = previous && (previous.currency ?? "CNY") === entryCurrency &&
+      (previous.originalCurrency ?? previous.currency ?? "CNY") === originalCurrency ? previous : undefined;
+    function effectFor(account: AssetAccount | DebtAccount, direction: number): BalanceEffect {
+      const sign = direction * (account.category === "信用账户" ? -1 : 1);
+      const prior = historical?.balanceEffects?.find(effect => effect.accountId === account.id);
+      if (historical && prior && prior.cents && historical.amount === tx.amount &&
+          (historical.originalAmount ?? historical.amount) === originalAmount) {
+        return { ...prior, cents: Math.abs(prior.cents) * sign };
       }
-      let changed = false;
-      const updated = effects.map(effect => {
-        const balance = balances.get(effect.accountId);
-        if (balance === undefined) return effect;
-        const cents = effect.accountId === target && requested !== undefined
-          ? Math.max(0, balance - requested) - balance
-          : effect.cents;
-        balances.set(effect.accountId, balance + cents);
-        if (cents === effect.cents) return effect;
-        changed = true;
-        return { ...effect, cents };
-      });
-      if (changed || (target && tx.repaymentRequestedCents === undefined)) {
-        after[index] = { ...tx, balanceEffects: updated, repaymentRequestedCents: requested };
-      }
+      if (account.currency === originalCurrency) return { accountId: account.id, cents: toAccountCents(originalAmount) * sign };
+      if (account.currency === entryCurrency) return { accountId: account.id, cents: toAccountCents(tx.amount) * sign };
+
+      const priorRequested = historical?.debtAccount === account.name ? historical?.repaymentRequestedCents : undefined;
+      const priorCents = priorRequested ?? (prior && Math.abs(prior.cents));
+      // A legacy record can supply only the effective rate inferred from its rounded delta.
+      const rateForCurrency = historical?.balanceEffects?.find(effect => effect.rateFromEntry !== undefined &&
+        allAccounts.some(item => item.id === effect.accountId && item.currency === account.currency))?.rateFromEntry;
+      const rateFromEntry = prior?.rateFromEntry ?? rateForCurrency ?? (historical && priorCents
+        ? priorCents / 100 / historical.amount : convertAmount(1, entryCurrency, account.currency));
+      return { accountId: account.id, cents: convertToAccountCents(tx.amount, rateFromEntry) * sign, rateFromEntry };
     }
-    return balances;
+
+    const effects = [effectFor(source, tx.type === 1 ? 1 : -1)];
+    if (target) effects.push(effectFor(target, 1));
+    if (effects.every(({ cents }) => Number.isSafeInteger(cents) && Math.abs(cents) <= 2e14)) return effects;
   }
 
   function changeTransaction(payload?: Omit<LedgerTransaction, "id">, editId?: string) {
@@ -1891,11 +1876,26 @@ export const useLedgerStore = defineStore("ledger", () => {
       ...payload, id: editId ?? `tx-${crypto.randomUUID()}`, book: payload.book ?? previous?.book ?? currentBook.value,
       currency: payload.currency ?? baseCurrency.value, occurrence: previous?.occurrence ?? payload.occurrence,
     };
+    if (newTx && !newTx.balanceAdjustment && !newTx.transferExchange && newTx.exchangeRate !== undefined && newTx.originalAmount !== undefined) {
+      const unchangedQuote = previous && previous.originalAmount === newTx.originalAmount &&
+        previous.originalCurrency === newTx.originalCurrency && previous.exchangeRate === newTx.exchangeRate &&
+        previous.currency === newTx.currency;
+      newTx.amount = unchangedQuote ? previous.amount : convertToAccountCents(
+        newTx.originalAmount, newTx.exchangeRate, currencyUnitCents(newTx.currency ?? "CNY")
+      ) / 100;
+      if (!Number.isFinite(newTx.amount) || newTx.amount <= 0 || newTx.amount > 1e12) return false;
+    }
     if (newTx?.occurrence && transactions.value.some(tx => tx.id !== editId && tx.occurrence === newTx.occurrence)) return false;
     const sameAmounts = previous && newTx && previous.type === newTx.type && previous.account === newTx.account &&
       previous.toAccount === newTx.toAccount && previous.debtAccount === newTx.debtAccount &&
       (previous.originalAmount ?? previous.amount) === (newTx.originalAmount ?? newTx.amount) &&
-      (previous.originalCurrency ?? previous.currency ?? "CNY") === (newTx.originalCurrency ?? newTx.currency);
+      (previous.originalCurrency ?? previous.currency ?? "CNY") === (newTx.originalCurrency ?? newTx.currency) &&
+      previous.exchangeRate === newTx.exchangeRate && previous.amount === newTx.amount &&
+      previous.transferExchange?.rate === newTx.transferExchange?.rate &&
+      previous.transferExchange?.fromCurrency === newTx.transferExchange?.fromCurrency &&
+      previous.transferExchange?.toCurrency === newTx.transferExchange?.toCurrency &&
+      previous.transferExchange?.settlementUnit === newTx.transferExchange?.settlementUnit &&
+      (previous.currency ?? "CNY") === newTx.currency;
     if (sameAmounts && newTx && previous) {
       newTx.amount = previous.amount;
       newTx.currency = previous.currency ?? "CNY";
@@ -1910,27 +1910,27 @@ export const useLedgerStore = defineStore("ledger", () => {
       : newTx ? [newTx, ...before] : before;
     after.sort(byDate);
 
-    if (!sameAmounts || previous?.date !== newTx?.date) {
+    if (!sameAmounts) {
       const removed = previous ? previous.balanceEffects ?? transactionEffects(previous) : [];
-      const added = newTx ? newTx.balanceEffects ?? transactionEffects(newTx) : [];
-      if (!removed || !added) return false;
-      if (newTx) newTx.balanceEffects = added;
+      const added = newTx ? (newTx.balanceAdjustment ? newTx.balanceEffects : transactionEffects(newTx, previous)) : [];
+      if (!removed || !added || added.some(effect => !effect.cents)) return false;
+      if (newTx) {
+        newTx.balanceEffects = added;
+        newTx.repaymentRequestedCents = undefined;
+      }
       const involved = [...accounts.value, ...debtAccounts.value];
-      const balances = new Map(involved.map(account => [account.id, Math.round(account.balance * 100)]));
-      const changedAccounts = new Set<string>();
+      const balances = new Map<string, number>();
+      const accountById = new Map(involved.map(account => [account.id, account]));
       for (const [effects, sign] of [[removed, -1], [added, 1]] as const) {
         for (const { accountId, cents } of effects) {
-          const balance = balances.get(accountId);
-          if (balance === undefined) return false;
+          const account = accountById.get(accountId);
+          if (!account) return false;
+          const balance = balances.get(accountId) ?? toAccountCents(account.balance);
           balances.set(accountId, balance + sign * cents);
-          changedAccounts.add(accountId);
         }
       }
-      const debtBalances = replayDebtChanges(before, after, changedAccounts);
-      if (!debtBalances) return false;
-      for (const [id, balance] of debtBalances) balances.set(id, balance);
       if ([...balances.values()].some(cents => !Number.isSafeInteger(cents) || Math.abs(cents) > 1e14)) return false;
-      for (const account of involved) account.balance = balances.get(account.id)! / 100;
+      for (const [accountId, balance] of balances) accountById.get(accountId)!.balance = balance / 100;
     }
 
     if (!newTx && previous?.occurrence && !skippedOccurrences.value.includes(previous.occurrence)) {
@@ -1946,6 +1946,31 @@ export const useLedgerStore = defineStore("ledger", () => {
 
   function deleteTransaction(id: string) {
     return changeTransaction(undefined, id);
+  }
+
+  function calibrateBalance(accountId: string, target: number, includeInCashFlow: boolean) {
+    if (!walletReady.value || savingWallet.value || resettingWallet.value || walletError.value) return false;
+    const account = [...accounts.value, ...debtAccounts.value].find(item => item.id === accountId);
+    const targetCents = Math.round(target * 100);
+    if (!account || !Number.isSafeInteger(targetCents) || Math.abs(target) > 1e12 ||
+        targetCents / 100 !== target) return false;
+    const cents = targetCents - Math.round(account.balance * 100);
+    const originalAmount = Math.abs(cents) / 100;
+    if (!cents || originalAmount > 1e12) return false;
+    const type = (account.category === "信用账户" ? cents < 0 : cents > 0) ? 1 : 0;
+    const currency = includeInCashFlow ? baseCurrency.value : account.currency;
+    const rate = convertAmount(1, account.currency, currency);
+    const amount = includeInCashFlow ? convertToAccountCents(originalAmount, rate, currencyUnitCents(currency)) / 100 : originalAmount;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) return false;
+
+    return changeTransaction({
+      name: "余额校准", category: includeInCashFlow ? "未分类" : "余额校准",
+      date: walletToday(), account: account.name, type, icon: "#icon-duizhangdan", remark: "",
+      amount, currency, originalAmount, originalCurrency: account.currency,
+      exchangeRate: currency === account.currency ? undefined : rate,
+      balanceAdjustment: includeInCashFlow ? "cash-flow" : "balance-only",
+      balanceEffects: [{ accountId, cents }],
+    });
   }
 
   function toggleReminderPaid(id: string) {
@@ -2174,20 +2199,28 @@ export const useLedgerStore = defineStore("ledger", () => {
     return baseCurrency.value;
   }
 
+  function getAccountCurrencyChangeError(id: string, currency: CurrencyCode) {
+    const account = [...accounts.value, ...debtAccounts.value].find(item => item.id === id);
+    if (!account) return "该账户不存在。";
+    if (account.currency === currency) return "";
+    if (transactions.value.some(tx => [tx.account, tx.toAccount, tx.debtAccount].includes(account.name))) {
+      return "该账户已有流水。更换币种请使用另一个币种账户并记一笔转账。";
+    }
+    if (account.category === "信用账户" && (account.billing?.statements.length || account.billing?.installments.length)) {
+      return "该账户已有账单或分期，暂不能更换币种。";
+    }
+    return "";
+  }
+
   function updateAccountCurrency(
     group: "asset" | "debt",
     id: string,
     currency: CurrencyCode
   ) {
-    if (group === "asset") {
-      const target = accounts.value.find((a) => a.id === id);
-      if (!target) return false;
-      target.currency = currency;
-      return true;
-    }
-    const debt = debtAccounts.value.find((d) => d.id === id);
-    if (!debt || (debt.currency !== currency && (debt.billing?.statements.length || debt.billing?.installments.length))) return false;
-    debt.currency = currency;
+    const groupAccounts: Array<AssetAccount | DebtAccount> = group === "asset" ? accounts.value : debtAccounts.value;
+    const target = groupAccounts.find(item => item.id === id);
+    if (!target || getAccountCurrencyChangeError(id, currency)) return false;
+    target.currency = currency;
     return true;
   }
 
@@ -2210,8 +2243,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       group === "asset" ? accounts.value : debtAccounts.value;
     const target = list.find((item) => item.id === id);
     if (!target) return false;
-    if (target.category === "信用账户" && target.currency !== payload.currency &&
-      (target.billing?.statements.length || target.billing?.installments.length)) return false;
+    if (getAccountCurrencyChangeError(id, payload.currency)) return false;
     if ([...accounts.value, ...debtAccounts.value].some((item) => item.id !== id && item.name === cleanName)) return false;
 
     const oldName = target.name;
@@ -2362,7 +2394,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     const allowedBooks = bookNames ? new Set(bookNames) : null;
     const tagMap = new Map<string, { amount: number; count: number }>();
 
-    for (const tx of transactions.value) {
+    for (const tx of reportTransactions.value) {
       if (tx.type !== targetType || !tx.tags?.length) continue;
       if (datePrefix && !tx.date.startsWith(datePrefix)) continue;
       if (allowedBooks && !allowedBooks.has(tx.book || "默认账本")) continue;
@@ -2395,6 +2427,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     accounts,
     debtAccounts,
     creditDebt,
+    creditOverpayment,
     monthlyBudget,
     bookList,
     currentBook,
@@ -2451,7 +2484,9 @@ export const useLedgerStore = defineStore("ledger", () => {
     sidebarCollapsed,
     transactions,
     currentBookTransactions,
+    reportTransactions,
     reportAmount,
+    transferReceivedAmount,
     reminders,
     totalAssets,
     netWorth,
@@ -2482,6 +2517,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     openTransactionEdit,
     openRuleOccurrence,
     deleteTransaction,
+    calibrateBalance,
     toggleReminderPaid,
     toggleSelectedDate,
     createBook,
@@ -2500,6 +2536,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     formatCurrency,
     getAccountCurrency,
     updateAccountCurrency,
+    getAccountCurrencyChangeError,
     updateAccountMeta,
     createAccount,
     addTag,

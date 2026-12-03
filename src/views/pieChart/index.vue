@@ -229,7 +229,7 @@ const tagTotalAmount = computed(() =>
 );
 
 const scopedTransactions = computed(() =>
-  ledger.transactions.filter(
+  ledger.reportTransactions.filter(
     (tx) =>
       tx.date.startsWith(activeDatePrefix.value) &&
       selectedBookSet.value.has(tx.book || "默认账本")
@@ -368,7 +368,7 @@ const trendSummary = computed(() => {
     const key = formatDateStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
     dateKeys.push(key);
     labels.push(`${dt.getMonth() + 1}/${dt.getDate()}`);
-    const dayTxs = ledger.transactions.filter(
+    const dayTxs = ledger.reportTransactions.filter(
       (tx) => tx.date === key && selectedBookSet.value.has(tx.book || "默认账本")
     );
     expArr.push(
@@ -456,7 +456,7 @@ const cumulativeSeries = computed(() => {
   for (let offset = -6; offset <= 0; offset++) {
     const dt = new Date(y, m - 1, d + offset);
     const key = formatDateStr(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
-    const dayTxs = ledger.transactions.filter(
+    const dayTxs = ledger.reportTransactions.filter(
       (tx) => tx.date === key && selectedBookSet.value.has(tx.book || "默认账本")
     );
     cumExp += dayTxs.filter((t) => t.type === 0).reduce((s, t) => s + ledger.reportAmount(t), 0);

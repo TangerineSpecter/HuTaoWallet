@@ -4,6 +4,7 @@ import { registerWalletArchives } from './walletArchives.js'
 import { backupRestoreSchema, patchSchema, resetSchema, resourceSchemas } from './walletSchemas.js'
 
 import { runPeriodicRules, shanghaiToday, type PeriodicRule } from './walletSchedule.js'
+import { toAccountCents, transferCreditCents, type TransferExchange } from './walletMoney.js'
 
 const prefix = '/api/v1'
 const defaultBook = '默认账本'
@@ -113,10 +114,14 @@ function migrateLegacy(sqlite: Database.Database, save: (key: string, value: unk
 }
 
 interface Named { id: string; name: string }
+interface WalletAccount extends Named { currency: string }
 interface RecordLink {
   id: string; book: string; account: string; type: number; tags?: string[]
-  toAccount?: string; debtAccount?: string; originalAmount?: number; originalCurrency?: string
-  occurrence?: string; balanceEffects?: Array<{ accountId: string }>
+  toAccount?: string; debtAccount?: string; originalAmount?: number; originalCurrency?: string; exchangeRate?: number
+  amount: number; currency: string
+  transferExchange?: TransferExchange
+  balanceAdjustment?: 'balance-only' | 'cash-flow'
+  occurrence?: string; balanceEffects?: Array<{ accountId: string; cents: number }>
 }
 
 interface RecordChanges {
@@ -141,7 +146,7 @@ function applyRecordChanges(records: Array<RecordLink & { date: string }>, chang
 function validateLinks(resources: Resources) {
   const books = resources.books as Named[]
   const tags = resources.tags as Named[]
-  const { assets, debts } = resources.accounts as { assets: Named[]; debts: Array<Named & { billing?: {
+  const { assets, debts } = resources.accounts as { assets: WalletAccount[]; debts: Array<WalletAccount & { billing?: {
     statements: Array<{ closedOn: string; dueOn: string }>; installments: Array<{ id: string }>
   } }> }
   const records = resources.records as RecordLink[]
@@ -164,6 +169,7 @@ function validateLinks(resources: Resources) {
   const rules = resources['periodic-rules'] as PeriodicRule[]
   if (new Set(rules.map(rule => rule.id)).size !== rules.length) return '周期规则 ID 已存在'
   const accountIds = new Set([...assets, ...debts].map(account => account.id))
+  const accountByName = new Map([...assets, ...debts].map(account => [account.name, account]))
   const bookNames = new Set(books.map(book => book.name))
   const tagNames = new Set(tags.map(tag => tag.name))
   const assetNames = new Set(assets.map(account => account.name))
@@ -182,11 +188,52 @@ function validateLinks(resources: Resources) {
     if (!assetNames.has(record.account) && !debtNames.has(record.account)) return '记录账户不存在'
     if (record.tags?.some(tag => !tagNames.has(tag))) return '记录标签不存在'
     if (Boolean(record.originalAmount) !== Boolean(record.originalCurrency)) return '原币种和金额应同时提供'
+    if (record.exchangeRate !== undefined && (!record.originalCurrency || record.originalCurrency === record.currency)) return '入账汇率需要两个不同的币种'
+    if (record.balanceAdjustment) {
+      const effect = record.balanceEffects?.[0]
+      const direction = (record.type === 1 ? 1 : -1) * (debtNames.has(record.account) ? -1 : 1)
+      if (record.type > 1 || record.toAccount || record.debtAccount || record.occurrence ||
+          record.balanceEffects?.length !== 1 || !effect || effect.accountId !== accountByName.get(record.account)?.id ||
+          !record.originalAmount || effect.cents !== direction * Math.round(record.originalAmount * 100) ||
+          effect.cents === 0) return '余额校准记录的账户或差额无效'
+    }
     if (record.type === 2 && (!record.toAccount || record.account === record.toAccount ||
       (!assetNames.has(record.toAccount) && !debtNames.has(record.toAccount)))) return '转入账户无效'
     if (record.type === 3 && (!record.debtAccount || record.account === record.debtAccount ||
       !debtNames.has(record.debtAccount))) return '还款账户无效'
+    if (record.balanceEffects) {
+      const counterpart = record.type === 2 ? record.toAccount : record.type === 3 ? record.debtAccount : undefined
+      const expected = [accountByName.get(record.account)?.id, ...(counterpart ? [accountByName.get(counterpart)?.id] : [])]
+      if (record.balanceEffects.length !== expected.length ||
+        record.balanceEffects.some(effect => !expected.includes(effect.accountId))) return '余额变动必须对应流水中的账户'
+    }
+    if (record.transferExchange) {
+      const { fromCurrency, toCurrency } = record.transferExchange
+      const source = accountByName.get(record.account)
+      const target = record.toAccount ? accountByName.get(record.toAccount) : undefined
+      const sent = toAccountCents(record.amount)
+      const received = transferCreditCents(record.amount, record.transferExchange)
+      if (record.type !== 2 || record.currency !== fromCurrency || source?.currency !== fromCurrency ||
+          target?.currency !== toCurrency || fromCurrency === toCurrency || sent / 100 !== record.amount ||
+          !Number.isSafeInteger(received) || received <= 0 || received > 1e14 ||
+          record.balanceEffects?.find(effect => effect.accountId === source.id)?.cents !== sent * (debtNames.has(source.name) ? 1 : -1) ||
+          record.balanceEffects?.find(effect => effect.accountId === target.id)?.cents !== received * (debtNames.has(target.name) ? -1 : 1)) {
+        return '跨币种转账的汇率或扣款到账金额无效'
+      }
+    }
   }
+}
+
+function preservesAccountCurrencies(current: Resources, nextAccounts: unknown) {
+  const previous = current.accounts as { assets: WalletAccount[]; debts: WalletAccount[] }
+  const next = nextAccounts as typeof previous
+  const previouslyUsed = new Set((current.records as RecordLink[]).flatMap(record =>
+    [record.account, record.toAccount, record.debtAccount]))
+  const nextById = new Map([...next.assets, ...next.debts].map(account => [account.id, account]))
+  return [...previous.assets, ...previous.debts].every(account => {
+    const updated = nextById.get(account.id)
+    return !updated || updated.currency === account.currency || !previouslyUsed.has(account.name)
+  })
 }
 
 export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Database, onReset: () => void, databasePath: string) {
@@ -210,9 +257,12 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
     resources: Object.assign(defaults(), Object.fromEntries(loadResources.all().map(row => [row.name, JSON.parse(row.value)]))),
   }))
 
-  const update = sqlite.transaction((revision: number, changes: Partial<Resources>, recordChanges?: RecordChanges) => {
+  const update = sqlite.transaction((revision: number, changes: Partial<Resources>, recordChanges?: RecordChanges, verifyCurrencyHistory = false) => {
     const current = read()
     if (current.revision !== revision) return { conflict: true } as const
+    if (verifyCurrencyHistory && changes.accounts && !preservesAccountCurrencies(current.resources, changes.accounts)) {
+      return { message: '已有流水的账户不能直接更换币种' }
+    }
     if (recordChanges) {
       if (changes.records) return { message: '请使用一种方式提交记录变更' }
       const records = applyRecordChanges(current.resources.records as Array<RecordLink & { date: string }>, recordChanges)
@@ -289,7 +339,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
   app.patch<{ Body: { revision: number; changes?: Partial<Resources>; recordChanges?: RecordChanges } }>(
     `${prefix}/wallet`, { schema: { body: patchSchema } },
     async ({ body }, reply) => {
-      const result = update.immediate(body.revision, body.changes ?? {}, body.recordChanges)
+      const result = update.immediate(body.revision, body.changes ?? {}, body.recordChanges, true)
       if (result.conflict) return reply.code(409).send({ message: '数据已更新，请载入最新数据后再修改' })
       if (result.message) return reply.code(422).send({ message: result.message })
       return result

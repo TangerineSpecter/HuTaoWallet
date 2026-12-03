@@ -12,7 +12,7 @@
         <div class="modal-card" :class="modalToneClass">
           <div class="modal-header">
             <div>
-              <h2 id="quick-record-title">{{ ledger.recordPreset?.editId ? "编辑流水" : "记一笔" }}</h2>
+              <h2 id="quick-record-title">{{ editingCalibration ? "编辑校准明细" : ledger.recordPreset?.editId ? "编辑流水" : "记一笔" }}</h2>
               <p>{{ ledger.recordPreset?.book || ledger.currentBook }}</p>
             </div>
             <button
@@ -34,6 +34,7 @@
                 type="button"
                 role="tab"
                 class="type-tab"
+                :disabled="editingCalibration"
                 :class="[`type-tab--${tab.tone}`, { 'is-active': form.type === tab.value }]"
                 :aria-selected="form.type === tab.value"
                 @click="selectType(tab.value)"
@@ -57,7 +58,7 @@
                   </button>
 
                   <!-- 定制清瓷币种切换下拉 -->
-                  <div class="currency-pill-wrap" ref="currencyWrapRef">
+                  <div v-if="!transferPair" class="currency-pill-wrap" ref="currencyWrapRef">
                     <button
                       type="button"
                       class="currency-pill tnum"
@@ -65,6 +66,7 @@
                       :aria-expanded="currencyMenuOpen"
                       aria-haspopup="listbox"
                       aria-label="切换交易货币类型"
+                      :disabled="editingCalibration"
                       @click="toggleCurrencyMenu"
                     >
                       <span class="currency-pill__code">{{ form.currency }}</span>
@@ -125,28 +127,63 @@
               </div>
 
               <label class="amount-box__input-row">
-                <span class="amount-box__currency tnum">{{ selectedCurrencyMeta.symbol }}</span>
+                <span class="amount-box__currency tnum">{{ amountSymbol }}</span>
                 <input
                   v-model="form.amountText"
                   type="number"
                   inputmode="decimal"
                   step="0.01"
                   min="0.01"
-                  required
+                  :required="!legacyTransferWithoutAmount"
+                  :readonly="editingCalibration"
                   placeholder="0.00"
                   class="amount-box__input tnum"
                 />
               </label>
 
               <div class="amount-box__meta tnum">
-                <template v-if="form.currency === ledger.baseCurrency">
-                  以当前主货币（{{ ledger.baseCurrency }}）直接入账
+                <template v-if="transferPair">
+                  <label class="amount-box__rate">
+                    <span>1 {{ transferPair.fromCurrency }} =</span>
+                    <input
+                      :value="transferRateText"
+                      type="number"
+                      inputmode="decimal"
+                      step="any"
+                      placeholder="手填汇率"
+                      :aria-label="`转账汇率，1 ${transferPair.fromCurrency} 兑换多少 ${transferPair.toCurrency}`"
+                      class="amount-box__rate-input tnum"
+                      @input="customTransferRate = ($event.target as HTMLInputElement).value"
+                    />
+                    <span>{{ transferPair.toCurrency }}</span>
+                  </label>
+                  <span class="amount-box__converted" aria-live="polite">到账 <span class="transfer-credit-amount">{{ transferReceivedText }}</span></span>
                 </template>
+                <span v-else-if="form.currency === entryCurrency">以 {{ entryCurrency }} 直接入账</span>
                 <template v-else>
-                  折合主货币 {{ baseCurrencyMeta.symbol }}{{ convertedPreviewText }} {{ ledger.baseCurrency }}（1 {{ form.currency }} = {{ currencyRateToBase }} {{ ledger.baseCurrency }}）
+                  <label class="amount-box__rate">
+                    <span>1 {{ form.currency }} =</span>
+                    <input
+                      :value="rateText"
+                      type="number"
+                      inputmode="decimal"
+                      step="any"
+                      placeholder="汇率"
+                      :aria-label="`入账汇率，1 ${form.currency} 兑换多少 ${entryCurrency}`"
+                      class="amount-box__rate-input tnum"
+                      :readonly="editingCalibration"
+                      @input="customRateText = ($event.target as HTMLInputElement).value"
+                    />
+                    <span>{{ entryCurrency }}</span>
+                  </label>
+                  <span class="amount-box__converted" aria-live="polite">折合 {{ convertedPreviewText }}</span>
                 </template>
               </div>
             </div>
+
+            <p v-if="legacyTransferWithoutAmount" class="record-legacy-note">
+              旧流水缺少可用汇率，可直接保存备注等信息。修改结算时请填写转出金额和汇率。
+            </p>
 
             <!-- 动态业务区（锁定最小高度，切换 Tab 时卡片高度保持稳定） -->
             <div class="tab-stage">
@@ -508,6 +545,7 @@
                   :class="{ 'is-open': activeAccountMenu === 'single' }"
                   :aria-expanded="activeAccountMenu === 'single'"
                   aria-haspopup="listbox"
+                  :disabled="editingCalibration"
                   @click="toggleAccountMenu('single')"
                 >
                   <span class="account-trigger__main">
@@ -580,6 +618,7 @@
                   class="date-trigger tnum"
                   :class="{ 'is-open': datePickerOpen }"
                   :aria-expanded="datePickerOpen"
+                  :disabled="editingCalibration"
                   @click="toggleDatePicker"
                 >
                   <span class="date-trigger__text">
@@ -701,6 +740,7 @@ import { walletToday } from "@/utils/walletDate";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
+import { convertToAccountCents, currencyUnitCents, toAccountCents, transferCreditCents, type TransferExchange } from "../../../server/src/walletMoney";
 import {
   categoryMetaList,
   useLedgerStore,
@@ -726,6 +766,11 @@ const editingTransaction = computed(() => {
   const id = ledger.recordPreset?.editId;
   return id ? ledger.transactions.find(tx => tx.id === id) : undefined;
 });
+const editingCalibration = computed(() => editingTransaction.value?.balanceAdjustment === "cash-flow");
+const currencySelected = ref(false);
+const customRateText = ref<string | null>(null);
+const customTransferRate = ref<string | null>(null);
+const legacyTransferAmount = ref<number>();
 const form = reactive({
   type: 0 as RecordType,
   currency: ledger.baseCurrency as CurrencyCode,
@@ -766,6 +811,47 @@ const fromAccountMeta = computed(() =>
 const toAccountMeta = computed(() =>
   [...ledger.accounts, ...ledger.debtAccounts].find((acc) => acc.name === form.toAccount)
 );
+
+const transferPair = computed(() => {
+  const fromCurrency = fromAccountMeta.value?.currency;
+  const toCurrency = toAccountMeta.value?.currency;
+  if (form.type === 2 && fromCurrency && toCurrency && fromCurrency !== toCurrency) return { fromCurrency, toCurrency };
+});
+watch(() => transferPair.value && `${transferPair.value.fromCurrency}/${transferPair.value.toCurrency}`, () => {
+  customTransferRate.value = null;
+}, { flush: "sync" });
+
+const legacyTransfer = computed(() => {
+  const tx = editingTransaction.value;
+  return tx?.type === 2 && !tx.transferExchange && tx.account === form.account && tx.toAccount === form.toAccount ? tx : undefined;
+});
+const legacyTransferWithoutAmount = computed(() => Boolean(transferPair.value && legacyTransfer.value && legacyTransferAmount.value === undefined));
+const transferRateText = computed(() => {
+  const pair = transferPair.value;
+  if (!pair) return "";
+  if (customTransferRate.value !== null) return customTransferRate.value;
+  const saved = editingTransaction.value?.transferExchange;
+  if (saved?.fromCurrency === pair.fromCurrency && saved.toCurrency === pair.toCurrency) return String(saved.rate);
+
+  const effects = legacyTransfer.value?.balanceEffects;
+  const sent = effects?.find(effect => effect.accountId === fromAccountMeta.value?.id)?.cents;
+  const received = effects?.find(effect => effect.accountId === toAccountMeta.value?.id)?.cents;
+  const rate = sent && received ? Math.abs(received / sent) : ledger.convertAmount(1, pair.fromCurrency, pair.toCurrency);
+  return Number.isFinite(rate) && rate > 0 ? String(rate) : "";
+});
+const activeTransferExchange = computed<TransferExchange | undefined>(() => {
+  const pair = transferPair.value;
+  if (!pair) return undefined;
+  const rate = Number(transferRateText.value);
+  const tx = editingTransaction.value;
+  const saved = tx?.transferExchange;
+  if (tx?.account === form.account && tx.toAccount === form.toAccount && tx.amount === Number(form.amountText) &&
+      saved?.rate === rate && saved.fromCurrency === pair.fromCurrency && saved.toCurrency === pair.toCurrency) return saved;
+  return { ...pair, rate, settlementUnit: "currency" };
+});
+const transferReceivedCents = computed(() => activeTransferExchange.value
+  ? transferCreditCents(Number(form.amountText), activeTransferExchange.value) : NaN);
+const transferReceivedText = computed(() => ledger.formatCurrency(transferReceivedCents.value / 100, transferPair.value?.toCurrency));
 
 const selectedDebtMeta = computed(() =>
   ledger.debtAccounts.find((d) => d.name === form.debtAccount)
@@ -818,29 +904,44 @@ const selectedCurrencyMeta = computed(
     ledger.exchangeRates.find((r) => r.code === form.currency) ||
     ledger.exchangeRates[0]
 );
-
-const baseCurrencyMeta = computed(
-  () =>
-    ledger.exchangeRates.find((r) => r.code === ledger.baseCurrency) ||
-    ledger.exchangeRates[0]
-);
-
-const currencyRateToBase = computed(() =>
-  ledger.convertAmount(1, form.currency, ledger.baseCurrency)
-);
-
-const convertedPreviewText = computed(() => {
-  const numericAmount = Number.parseFloat(form.amountText);
-  if (!Number.isFinite(numericAmount) || numericAmount <= 0) return "0.00";
-  const converted = ledger.convertAmount(numericAmount, form.currency, ledger.baseCurrency);
-  if (!Number.isFinite(converted)) return "—";
-  return converted.toLocaleString("zh-CN", {
-    minimumFractionDigits: ledger.baseCurrency === "JPY" ? 0 : 2,
-    maximumFractionDigits: ledger.baseCurrency === "JPY" ? 0 : 2,
-  });
+const amountSymbol = computed(() => {
+  const code = transferPair.value?.fromCurrency;
+  if (!code) return selectedCurrencyMeta.value.symbol;
+  return ledger.exchangeRates.find(rate => rate.code === code)?.symbol ?? code;
 });
 
+const entryCurrency = computed(() =>
+  editingTransaction.value ? editingTransaction.value.currency ?? "CNY" : ledger.baseCurrency
+);
+const existingRate = computed(() => {
+  const tx = editingTransaction.value;
+  if (!tx || tx.originalCurrency !== form.currency || !tx.originalAmount) return undefined;
+  return tx.exchangeRate ?? tx.amount / tx.originalAmount;
+});
+const rateText = computed(() => {
+  const rate = existingRate.value ?? ledger.convertAmount(1, form.currency, entryCurrency.value);
+  return customRateText.value ?? (Number.isFinite(rate) ? String(rate) : "");
+});
+const appliedRate = computed(() => form.currency === entryCurrency.value ? 1 : Number(rateText.value));
+watch(() => form.currency, () => { customRateText.value = null; }, { flush: "sync" });
+
+const originalUnchanged = computed(() => {
+  const previous = editingTransaction.value;
+  return Boolean(previous && Number(form.amountText) === (previous.originalAmount ?? previous.amount) &&
+    form.currency === (previous.originalCurrency ?? previous.currency ?? "CNY") &&
+    appliedRate.value === (existingRate.value ?? 1));
+});
+const entryAmount = computed(() => {
+  const previous = editingTransaction.value;
+  if (originalUnchanged.value && previous) return previous.amount;
+  const original = Number(form.amountText);
+  if (original === 0 && appliedRate.value > 0) return 0;
+  return convertToAccountCents(original, appliedRate.value, currencyUnitCents(entryCurrency.value)) / 100;
+});
+const convertedPreviewText = computed(() => ledger.formatCurrency(entryAmount.value, entryCurrency.value));
+
 const amountBoxLabel = computed(() => {
+  if (transferPair.value) return `转出金额 (${transferPair.value.fromCurrency})`;
   if (form.type === 2) return `转账金额 (${form.currency})`;
   if (form.type === 3) return `还款金额 (${form.currency})`;
   return `交易金额 (${form.currency})`;
@@ -903,12 +1004,14 @@ function toggleCurrencyMenu() {
 }
 
 function pickCurrency(code: CurrencyCode) {
+  currencySelected.value = true;
   form.currency = code;
   currencyMenuOpen.value = false;
 }
 
 function fillDebtPayoff() {
   if (!selectedDebtMeta.value) return;
+  currencySelected.value = true;
   form.currency = selectedDebtMeta.value.currency;
   form.amountText = String(selectedDebtMeta.value.balance);
   currencyMenuOpen.value = false;
@@ -916,13 +1019,13 @@ function fillDebtPayoff() {
 
 function pickSingleAccount(name: string) {
   form.account = name;
-  form.currency = ledger.getAccountCurrency(name);
+  if (!currencySelected.value) form.currency = ledger.getAccountCurrency(name);
   activeAccountMenu.value = null;
 }
 
 function pickPayFromAccount(name: string) {
   form.account = name;
-  if (!form.amountText) form.currency = ledger.getAccountCurrency(name);
+  if (!currencySelected.value && !form.amountText) form.currency = ledger.getAccountCurrency(name);
   activeAccountMenu.value = null;
 }
 
@@ -932,19 +1035,21 @@ function pickDebtAccount(name: string) {
 }
 
 function pickTransferAccount(side: "from" | "to", name: string) {
+  const wasCrossCurrency = Boolean(transferPair.value);
   if (side === "from") {
     if (name === form.toAccount) {
       form.toAccount = form.account;
     }
     form.account = name;
-    form.currency = ledger.getAccountCurrency(name);
+    if (!currencySelected.value) form.currency = ledger.getAccountCurrency(name);
   } else {
     if (name === form.account) {
       form.account = form.toAccount;
-      form.currency = ledger.getAccountCurrency(form.account);
+      if (!currencySelected.value) form.currency = ledger.getAccountCurrency(form.account);
     }
     form.toAccount = name;
   }
+  if (wasCrossCurrency && !transferPair.value) form.currency = ledger.getAccountCurrency(form.account);
   activeAccountMenu.value = null;
 }
 
@@ -952,7 +1057,7 @@ function swapTransferAccounts() {
   const prevFrom = form.account;
   form.account = form.toAccount;
   form.toAccount = prevFrom;
-  form.currency = ledger.getAccountCurrency(form.account);
+  if (!currencySelected.value) form.currency = ledger.getAccountCurrency(form.account);
 }
 
 function toggleDatePicker() {
@@ -1101,6 +1206,10 @@ watch(
     if (!open) return;
     submitError.value = "";
     const preset = ledger.recordPreset;
+    currencySelected.value = Boolean(preset?.editId);
+    customRateText.value = null;
+    customTransferRate.value = null;
+    legacyTransferAmount.value = undefined;
     form.type = preset?.type ?? 0;
     const defaultCat =
       recordCategories.value.find((c) => c.type === form.type) ||
@@ -1122,6 +1231,18 @@ watch(
     form.currency = preset?.currency ?? ledger.getAccountCurrency(form.account);
     const defaultDest = ledger.accounts.find((a) => a.name !== form.account);
     form.toAccount = preset?.toAccount ?? defaultDest?.name ?? "";
+    const oldTransfer = legacyTransfer.value;
+    if (transferPair.value && oldTransfer) {
+      const originalCurrency = oldTransfer.originalCurrency ?? oldTransfer.currency ?? "CNY";
+      const booked = oldTransfer.balanceEffects?.find(effect => effect.accountId === fromAccountMeta.value?.id);
+      const sent = booked ? Math.abs(booked.cents) / 100
+        : ledger.convertAmount(oldTransfer.originalAmount ?? oldTransfer.amount, originalCurrency, transferPair.value.fromCurrency);
+      const rounded = toAccountCents(sent) / 100;
+      if (Number.isFinite(rounded) && rounded > 0) {
+        legacyTransferAmount.value = rounded;
+        form.amountText = String(legacyTransferAmount.value);
+      } else form.amountText = "";
+    }
     form.debtAccount = preset?.debtAccount ?? ledger.debtAccounts[0]?.name ?? "";
     form.date = preset?.date || ledger.selectedDate || walletToday();
     form.remark = preset?.remark ?? "";
@@ -1138,7 +1259,27 @@ watch(
 function submitRecord() {
   if (ledger.savingWallet || ledger.resettingWallet) return;
   submitError.value = "";
+  const previous = editingTransaction.value;
+  if (previous?.balanceAdjustment === "cash-flow") {
+    const saved = ledger.addTransaction({
+      ...previous, name: form.name, category: form.category, subCategory: form.subCategory,
+      icon: form.icon, tags: [...form.tags], remark: form.remark,
+    }, previous.id);
+    if (saved) ledger.closeRecordModal();
+    else submitError.value = "无法保存校准明细，请重新打开后再试。";
+    return;
+  }
+  const legacy = transferPair.value ? legacyTransfer.value : undefined;
+  const transferMetadata = {
+    name: form.name || "账户转账", tags: [...form.tags], date: form.date, remark: form.remark,
+  };
   const originalAmount = Number(form.amountText);
+  if (legacy && customTransferRate.value === null &&
+      (originalAmount === legacyTransferAmount.value || (legacyTransferWithoutAmount.value && form.amountText === ""))) {
+    if (ledger.addTransaction({ ...legacy, ...transferMetadata }, legacy.id)) ledger.closeRecordModal();
+    else submitError.value = "无法保存这笔转账，请重新打开后再试。";
+    return;
+  }
   if (!Number.isFinite(originalAmount) || originalAmount <= 0 || originalAmount > 1e12) {
     submitError.value = "请输入有效金额。";
     return;
@@ -1157,22 +1298,45 @@ function submitRecord() {
   }
 
   const preset = ledger.recordPreset;
-  const previous = editingTransaction.value;
-  const originalUnchanged = previous && originalAmount === (previous.originalAmount ?? previous.amount) &&
-    form.currency === (previous.originalCurrency ?? previous.currency ?? "CNY");
-  const amount = originalUnchanged ? previous.amount : ledger.convertAmount(originalAmount, form.currency, ledger.baseCurrency);
+  const exchange = activeTransferExchange.value;
+  if (exchange) {
+    if (!Number.isFinite(exchange.rate) || exchange.rate <= 0) {
+      submitError.value = "请输入大于 0 的转账汇率。";
+      return;
+    }
+    if (!Number.isSafeInteger(transferReceivedCents.value) || transferReceivedCents.value <= 0 || transferReceivedCents.value > 1e14) {
+      submitError.value = "到账金额须大于零且不超过 1 万亿，请检查转出金额和汇率。";
+      return;
+    }
+    if (ledger.addTransaction({
+      ...transferMetadata,
+      type: 2, category: "转账", icon: "#icon-zhuanzhang",
+      account: form.account, toAccount: form.toAccount, book: preset?.book,
+      amount: originalAmount, currency: exchange.fromCurrency, transferExchange: exchange,
+      remark: transferMetadata.remark || (previous ? "" : `${form.account} 转入 ${form.toAccount}`),
+    }, preset?.editId)) ledger.closeRecordModal();
+    else submitError.value = "无法更新转出或转入账户余额，请检查金额后重试。";
+    return;
+  }
+  const rate = appliedRate.value;
+  if (!Number.isFinite(rate) || rate <= 0) {
+    submitError.value = "请输入大于 0 的入账汇率。";
+    return;
+  }
+  const amount = entryAmount.value;
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
-    submitError.value = "当前币种缺少可用汇率，请同步汇率后重试。";
+    submitError.value = "折算后的入账金额超出范围，请检查金额和汇率。";
     return;
   }
 
   const base = {
     amount,
-    currency: originalUnchanged ? previous.currency ?? "CNY" : ledger.baseCurrency,
+    currency: entryCurrency.value,
     book: preset?.book,
     occurrence: preset?.occurrence,
     originalAmount,
     originalCurrency: form.currency,
+    exchangeRate: form.currency === entryCurrency.value ? undefined : originalUnchanged.value ? previous?.exchangeRate : rate,
     tags: [...form.tags],
     account: form.account,
     date: form.date,
@@ -1642,12 +1806,52 @@ function submitRecord() {
 }
 
 .amount-box__meta {
-  min-height: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
   font-size: 11px;
-  color: var(--ht-ink-muted);
+  color: var(--ht-ink-secondary);
   white-space: nowrap;
+}
+
+.amount-box__rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.amount-box__rate-input {
+  width: 78px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--ht-line-strong);
+  border-radius: 6px;
+  background: var(--ht-surface);
+  color: var(--ht-ink);
+  font-size: 13px;
+  appearance: textfield;
+
+  &::-webkit-inner-spin-button,
+  &::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--modal-tone);
+    outline-offset: 1px;
+  }
+}
+
+.amount-box__converted {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.transfer-credit-amount {
+  color: var(--ht-money-transfer);
 }
 
 .payoff-chip {

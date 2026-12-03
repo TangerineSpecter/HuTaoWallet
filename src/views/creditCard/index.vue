@@ -5,6 +5,7 @@ import { Check, Down } from "@icon-park/vue-next";
 import CreditBilling from "./CreditBilling.vue";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
+import WalletDialog from "@/components/wallet/WalletDialog.vue";
 import { useLedgerStore, type AccountCategory, type CurrencyCode } from "@/store/ledger";
 
 const ledger = useLedgerStore();
@@ -41,7 +42,8 @@ function toggleRowCurrency(id: string) {
 }
 
 function pickRowCurrency(kind: "asset" | "debt", id: string, code: CurrencyCode) {
-  currencyError.value = ledger.updateAccountCurrency(kind, id, code) ? "" : "该账户有已录入的账单或分期，暂不能更换币种。";
+  currencyError.value = ledger.getAccountCurrencyChangeError(id, code);
+  if (!currencyError.value) ledger.updateAccountCurrency(kind, id, code);
   openCurrencyId.value = null;
 }
 
@@ -94,6 +96,33 @@ const allAccounts = computed<DisplayAccountItem[]>(() => [
     share: 0,
   })),
 ]);
+
+const calibrationId = ref("");
+const actualBalance = ref<number | "">("");
+const includeInCashFlow = ref(false);
+const calibrationError = ref("");
+const calibrationAccount = computed(() => allAccounts.value.find(account => account.id === calibrationId.value));
+const calibrationDelta = computed(() => calibrationAccount.value && actualBalance.value !== ""
+  ? (Math.round(Number(actualBalance.value) * 100) - Math.round(calibrationAccount.value.balance * 100)) / 100
+  : NaN);
+const canCalibrate = computed(() => ledger.walletReady && !ledger.savingWallet && !ledger.resettingWallet && !ledger.walletError);
+
+function openCalibration(id: string) {
+  calibrationId.value = id;
+  actualBalance.value = "";
+  includeInCashFlow.value = false;
+  calibrationError.value = "";
+}
+
+function saveCalibration() {
+  const account = calibrationAccount.value;
+  if (!account || !canCalibrate.value) return;
+  if (!ledger.calibrateBalance(account.id, Number(actualBalance.value), includeInCashFlow.value)) {
+    calibrationError.value = "无法保存校准，请检查实际余额、差额及可用汇率。";
+    return;
+  }
+  calibrationId.value = "";
+}
 
 const groupMetaConfig: {
   key: AccountCategory;
@@ -184,6 +213,10 @@ const distribution = computed(() => {
       share: (topupSum / total) * 100,
       color: "var(--ht-money-transfer)",
     },
+    ...(ledger.creditOverpayment > 0 ? [{
+      name: "信用账户溢缴款", balance: ledger.creditOverpayment,
+      share: (ledger.creditOverpayment / total) * 100, color: "var(--ht-money-income)",
+    }] : []),
   ];
 });
 
@@ -201,12 +234,12 @@ function openTopupTo(accountName: string) {
   ledger.openRecordModal({ type: 2, toAccount: accountName });
 }
 
-function openRepayFor(debtName: string, amountInBase: number) {
+function openRepayFor(account: DisplayAccountItem) {
   ledger.openRecordModal({
     type: 3,
-    debtAccount: debtName,
-    currency: ledger.baseCurrency,
-    amount: amountInBase > 0 ? Number(amountInBase.toFixed(2)) : undefined,
+    debtAccount: account.name,
+    currency: account.currency,
+    amount: account.balance > 0 ? account.balance : undefined,
   });
 }
 
@@ -245,6 +278,9 @@ onUnmounted(() => {
     <template #actions>
       <router-link :to="{ path: '/setting', query: { tab: 'accounts' } }" class="action-pill action-pill--neutral">
         账户设置
+      </router-link>
+      <router-link :to="{ path: '/records', query: { type: 'adjustment' } }" class="action-pill action-pill--neutral">
+        校准记录
       </router-link>
       <button type="button" class="action-pill action-pill--neutral" @click="jumpToBilling">
         账单与分期
@@ -348,8 +384,7 @@ onUnmounted(() => {
                 <span class="acc-group-desc">{{ section.desc }}</span>
               </div>
               <strong class="acc-group-subtotal tnum" :class="section.toneClass">
-                {{ section.key === "信用账户" && section.subtotal > 0 ? "-" : ""
-                }}{{ ledger.formatCurrency(section.subtotal, ledger.baseCurrency) }}
+                {{ ledger.formatCurrency(section.key === "信用账户" ? 0 - section.subtotal : section.subtotal, ledger.baseCurrency) }}
               </strong>
             </header>
 
@@ -428,47 +463,56 @@ onUnmounted(() => {
 
                 <div class="ht-row__right">
                   <div>
-                    <div class="account-balance tnum" :class="section.toneClass">
-                      {{ account.category === "信用账户" && account.balance > 0 ? "-" : ""
-                      }}{{ ledger.formatCurrency(account.balance, account.currency) }}
+                    <div class="account-balance tnum" :class="account.kind === 'debt' && account.balance < 0 ? 'tone-cash' : section.toneClass">
+                      {{ ledger.formatCurrency(account.kind === "debt" ? 0 - account.balance : account.balance, account.currency) }}
                     </div>
                     <div class="ht-row__sub tnum account-sub-right">
                       <template v-if="account.currency !== ledger.baseCurrency">
-                        ≈ {{ ledger.formatCurrency(account.baseBalance, ledger.baseCurrency) }}
+                        ≈ {{ ledger.formatCurrency(account.kind === "debt" ? 0 - account.baseBalance : account.baseBalance, ledger.baseCurrency) }}
                       </template>
-                      <template v-else-if="account.category === '信用账户'">
-                        {{ account.balance > 0 ? "待还欠款" : "无欠款" }}
+                      <template v-if="account.kind === 'debt'">
+                        {{ account.balance > 0 ? "待还欠款" : account.balance < 0 ? "溢缴款" : "无欠款" }}
                       </template>
-                      <template v-else>
+                      <template v-else-if="account.currency === ledger.baseCurrency">
                         占总资产 {{ account.share }}%
                       </template>
                     </div>
                   </div>
 
-                  <button
-                    v-if="account.category === '信用账户'"
-                    type="button"
-                    class="row-action row-action--expense"
-                    @click="openRepayFor(account.name, account.baseBalance)"
-                  >
-                    {{ account.balance > 0 ? "去还款" : "记还款" }}
-                  </button>
-                  <button
-                    v-else-if="account.category === '充值账户'"
-                    type="button"
-                    class="row-action row-action--transfer"
-                    @click="openTopupTo(account.name)"
-                  >
-                    充值
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    class="row-action row-action--transfer"
-                    @click="openTransferFrom(account.name)"
-                  >
-                    转账
-                  </button>
+                  <div class="account-actions">
+                    <button
+                      type="button"
+                      class="row-action row-action--neutral"
+                      :aria-label="`${account.name} 余额校准`"
+                      @click="openCalibration(account.id)"
+                    >
+                      余额校准
+                    </button>
+                    <button
+                      v-if="account.category === '信用账户'"
+                      type="button"
+                      class="row-action row-action--expense"
+                      @click="openRepayFor(account)"
+                    >
+                      {{ account.balance > 0 ? "去还款" : "记还款" }}
+                    </button>
+                    <button
+                      v-else-if="account.category === '充值账户'"
+                      type="button"
+                      class="row-action row-action--transfer"
+                      @click="openTopupTo(account.name)"
+                    >
+                      充值
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      class="row-action row-action--transfer"
+                      @click="openTransferFrom(account.name)"
+                    >
+                      转账
+                    </button>
+                  </div>
                 </div>
               </li>
             </ul>
@@ -477,7 +521,7 @@ onUnmounted(() => {
         </div>
       </WalletPanel>
 
-      <WalletPanel title="资产结构" :subtitle="`折合 ${ledger.baseCurrency} · 三类正资产占比`">
+      <WalletPanel title="资产结构" :subtitle="`折合 ${ledger.baseCurrency} · 各类资产占比`">
         <div class="dist-bar" aria-hidden="true">
           <span
             v-for="item in distribution"
@@ -510,6 +554,47 @@ onUnmounted(() => {
       </WalletPanel>
     </div>
     <CreditBilling />
+    <WalletDialog v-if="calibrationAccount" title="余额校准" @dismiss="calibrationId = ''">
+      <form @submit.prevent="saveCalibration">
+        <p class="wallet-dialog-note">{{ calibrationAccount.name }} · {{ ledger.today }}</p>
+        <label class="wallet-field calibration-input">
+          {{ calibrationAccount.kind === "debt" ? "实际信用余额（欠款填正数，溢缴款填负数）" : "实际余额" }}（{{ calibrationAccount.currency }}）
+          <input
+            v-model="actualBalance"
+            class="tnum"
+            type="number"
+            inputmode="decimal"
+            step="0.01"
+            :min="-1e12"
+            :max="1e12"
+            required
+            autofocus
+          />
+        </label>
+        <dl class="calibration-summary">
+          <div>
+            <dt>账面余额</dt>
+            <dd class="tnum">{{ ledger.formatCurrency(calibrationAccount.balance, calibrationAccount.currency) }}</dd>
+          </div>
+          <div>
+            <dt>调整差额</dt>
+            <dd class="tnum" aria-live="polite">{{ calibrationDelta > 0 ? "+" : "" }}{{ ledger.formatCurrency(calibrationDelta, calibrationAccount.currency) }}</dd>
+          </div>
+        </dl>
+        <label class="calibration-option">
+          <input v-model="includeInCashFlow" type="checkbox" />
+          写入收支明细
+        </label>
+        <p class="wallet-dialog-note">
+          {{ includeInCashFlow ? "差额计入当天收支，可稍后编辑分类和标签。" : "差额只记入校准记录。" }}删除记录可撤回差额。
+        </p>
+        <p v-if="calibrationError" class="wallet-dialog-error" role="alert">{{ calibrationError }}</p>
+        <div class="wallet-dialog-actions">
+          <button type="button" class="ht-btn" @click="calibrationId = ''">取消</button>
+          <button type="submit" class="ht-btn wallet-primary" :disabled="!canCalibrate || !calibrationDelta">保存校准</button>
+        </div>
+      </form>
+    </WalletDialog>
   </WalletPage>
 </template>
 
@@ -871,6 +956,10 @@ onUnmounted(() => {
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
 
+  &--neutral:hover {
+    background: var(--ht-surface-hover);
+  }
+
   &--transfer {
     color: var(--ht-money-transfer);
 
@@ -888,6 +977,44 @@ onUnmounted(() => {
       border-color: transparent;
     }
   }
+}
+
+.account-actions {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+
+  .row-action {
+    white-space: nowrap;
+  }
+}
+
+.calibration-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 10px 0;
+  border-block: 1px solid var(--ht-line);
+  font-size: 13px;
+
+  dt { color: var(--ht-ink-secondary); }
+  dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+}
+
+.calibration-input input:focus-visible {
+  outline: 2px solid var(--ht-ink);
+  outline-offset: 1px;
+}
+
+.calibration-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 13px;
+
+  input { accent-color: var(--ht-ink); }
 }
 
 .dist-bar {

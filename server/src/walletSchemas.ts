@@ -34,11 +34,20 @@ const record = object({
   id: name, book: name, date, category: name, subCategory: text, tags: list(name),
   name, remark: { type: 'string' }, account: name, toAccount: name, debtAccount: name,
   amount: positiveMoney, currency, originalAmount: positiveMoney, originalCurrency: currency,
+  exchangeRate: { type: 'number', exclusiveMinimum: 0 },
+  transferExchange: object({
+    fromCurrency: currency, toCurrency: currency, rate: { type: 'number', exclusiveMinimum: 0 },
+    settlementUnit: choices('currency'),
+  }, ['settlementUnit']),
+  balanceAdjustment: choices('balance-only', 'cash-flow'),
   type: choices(0, 1, 2, 3), icon: name,
   occurrence: { type: 'string', minLength: 1, maxLength: 240 },
   repaymentRequestedCents: { type: 'integer', minimum: 0, maximum: 2e14 },
-  balanceEffects: { ...list(object({ accountId: name, cents: { type: 'integer', minimum: -2e14, maximum: 2e14 } })), minItems: 1, maxItems: 2 },
-}, ['subCategory', 'tags', 'toAccount', 'debtAccount', 'originalAmount', 'originalCurrency', 'occurrence', 'balanceEffects', 'repaymentRequestedCents'])
+  balanceEffects: { ...list(object({
+    accountId: name, cents: { type: 'integer', minimum: -2e14, maximum: 2e14 },
+    rateFromEntry: { type: 'number', exclusiveMinimum: 0 },
+  }, ['rateFromEntry'])), minItems: 1, maxItems: 2 },
+}, ['subCategory', 'tags', 'toAccount', 'debtAccount', 'originalAmount', 'originalCurrency', 'exchangeRate', 'transferExchange', 'balanceAdjustment', 'occurrence', 'balanceEffects', 'repaymentRequestedCents'])
 
 export const resourceSchemas = {
   books: list(object({ id: name, name, description: text, currency })),

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import WalletChoice from "@/components/wallet/WalletChoice.vue";
@@ -8,8 +9,12 @@ import WalletDialog from "@/components/wallet/WalletDialog.vue";
 import { useLedgerStore, type LedgerTransaction } from "@/store/ledger";
 
 const ledger = useLedgerStore();
+const route = useRoute();
 const defaults = { from: "", to: "", account: "", category: "", tag: "", type: "", min: "", max: "" };
 const filters = reactive({ ...defaults });
+watch(() => route.query.type, type => {
+  filters.type = type === "adjustment" ? "adjustment" : "";
+}, { immediate: true });
 const selectedBooks = ref<string[]>([]);
 const bookPicker = ref<HTMLDetailsElement>();
 
@@ -37,7 +42,7 @@ const tones = ["expense", "income", "transfer", "repay"];
 const options = (label: string, values: string[]) => [
   { value: "", label }, ...[...new Set(values)].sort((a, b) => a.localeCompare(b, "zh-CN")).map(value => ({ value, label: value })),
 ];
-const categoryChoices = computed(() => options("全部分类", ledger.transactions.flatMap(tx =>
+const categoryChoices = computed(() => options("全部分类", ledger.reportTransactions.flatMap(tx =>
   [tx.category, ...(tx.subCategory ? [categoryName(tx)] : [])])));
 const pageSize = 50;
 const page = ref(1);
@@ -48,6 +53,15 @@ function categoryName(tx: LedgerTransaction) {
   return tx.subCategory ? `${tx.category} / ${tx.subCategory}` : tx.category;
 }
 
+function recordTypeLabel(tx: LedgerTransaction) {
+  if (tx.balanceAdjustment === "balance-only") return "仅校准余额";
+  return tx.balanceAdjustment ? `${types[tx.type]} · 余额校准` : types[tx.type];
+}
+
+function adjustmentDelta(tx: LedgerTransaction) {
+  return (tx.balanceEffects?.[0]?.cents ?? 0) / 100;
+}
+
 const invalidRange = computed(() => (filters.from && filters.to && filters.from > filters.to) ||
   (filters.min !== "" && Number(filters.min) < 0) || (filters.max !== "" && Number(filters.max) < 0) ||
   (filters.min !== "" && filters.max !== "" && Number(filters.min) > Number(filters.max)));
@@ -56,9 +70,10 @@ const filtered = computed(() => {
   if (invalidRange.value) return [];
   const query = ledger.searchQuery.trim().toLowerCase();
   return ledger.transactions.filter(tx => {
+    if (filters.type === "adjustment" ? !tx.balanceAdjustment : tx.balanceAdjustment === "balance-only") return false;
     if ((filters.from && tx.date < filters.from) || (filters.to && tx.date > filters.to)) return false;
     if ((selectedBooks.value.length && !selectedBooks.value.includes(tx.book || "默认账本")) ||
-      (filters.type !== "" && String(tx.type) !== filters.type)) return false;
+      (filters.type !== "" && filters.type !== "adjustment" && String(tx.type) !== filters.type)) return false;
     if (filters.account && ![tx.account, tx.toAccount, tx.debtAccount].includes(filters.account)) return false;
     if (filters.category && filters.category !== tx.category && filters.category !== categoryName(tx)) return false;
     if (filters.tag && !tx.tags?.includes(filters.tag)) return false;
@@ -84,7 +99,7 @@ const totals = computed(() => {
   let expense = 0;
   let missing = 0;
   for (const tx of filtered.value) {
-    if (tx.type !== 0 && tx.type !== 1) continue;
+    if (tx.balanceAdjustment === "balance-only" || (tx.type !== 0 && tx.type !== 1)) continue;
     const amount = ledger.reportAmount(tx);
     if (!Number.isFinite(amount)) missing++;
     else if (tx.type === 1) income += Math.round(amount * 100);
@@ -100,13 +115,15 @@ function csvCell(value: string | number | undefined) {
 }
 
 function exportCsv() {
-  const header = ["流水 ID", "日期", "账本", "类型", "名称", "一级分类", "二级分类", "账户", "对方账户", "标签", "入账金额", "入账币种", "原币金额", "原币币种", "折算金额", "折算币种", "备注"];
+  const header = ["流水 ID", "日期", "账本", "类型", "名称", "一级分类", "二级分类", "账户", "对方账户", "标签", "入账金额", "入账币种", "原币金额", "原币币种", "折算金额", "折算币种", "备注", "入账汇率（1 原币折合入账币）", "校准差额（账户原币）", "转账汇率（1 转出币折合转入币）", "到账金额", "到账币种"];
   const content = filtered.value.map(tx => {
     const amount = ledger.reportAmount(tx);
-    return [tx.id, tx.date, tx.book || "默认账本", types[tx.type], tx.name, tx.category, tx.subCategory, tx.account,
+    return [tx.id, tx.date, tx.book || "默认账本", recordTypeLabel(tx), tx.name, tx.category, tx.subCategory, tx.account,
       tx.toAccount || tx.debtAccount, tx.tags?.join(" / "), tx.amount, tx.currency || "CNY",
       tx.originalAmount ?? tx.amount, tx.originalCurrency ?? tx.currency ?? "CNY",
-      Number.isFinite(amount) ? Math.round(amount * 100) / 100 : undefined, ledger.baseCurrency, tx.remark];
+      Number.isFinite(amount) ? Math.round(amount * 100) / 100 : undefined, ledger.baseCurrency, tx.remark, tx.exchangeRate,
+      tx.balanceAdjustment ? adjustmentDelta(tx) : undefined, tx.transferExchange?.rate,
+      ledger.transferReceivedAmount(tx), tx.transferExchange?.toCurrency];
   });
   const csv = [header, ...content].map(row => row.map(csvCell).join(",")).join("\r\n");
   const href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
@@ -155,30 +172,39 @@ function deleteRecord() {
         <WalletChoice v-model="filters.account" label="账户" :choices="options('全部账户', [...ledger.accounts, ...ledger.debtAccounts].map(account => account.name))" />
         <WalletChoice v-model="filters.category" label="分类" :choices="categoryChoices" />
         <WalletChoice v-model="filters.tag" label="标签" :choices="options('全部标签', ledger.tags.map(tag => tag.name))" />
-        <WalletChoice v-model="filters.type" label="交易类型" :choices="[{ value: '', label: '全部类型' }, ...types.map((label, index) => ({ value: String(index), label }))]" />
+        <WalletChoice v-model="filters.type" label="交易类型" :choices="[{ value: '', label: '全部类型' }, ...types.map((label, index) => ({ value: String(index), label })), { value: 'adjustment', label: '余额校准' }]" />
         <label>最低金额（{{ ledger.baseCurrency }}）<input v-model="filters.min" inputmode="decimal" type="number" min="0" step="0.01" /></label>
         <label>最高金额（{{ ledger.baseCurrency }}）<input v-model="filters.max" inputmode="decimal" type="number" min="0" step="0.01" /></label>
       </div>
       <p v-if="invalidRange" class="wallet-dialog-error" role="alert">请检查日期和金额范围的起止顺序。</p>
     </WalletPanel>
-    <WalletPanel title="流水明细" :subtitle="`共 ${filtered.length} 笔`">
-      <div class="record-totals">
+    <WalletPanel :title="filters.type === 'adjustment' ? '校准记录' : '流水明细'" :subtitle="`共 ${filtered.length} 笔`">
+      <div v-if="filters.type !== 'adjustment'" class="record-totals">
         <span>收入 <strong class="tnum tone-income">{{ ledger.formatCurrency(totals.income) }}</strong></span>
         <span>支出 <strong class="tnum tone-expense">{{ ledger.formatCurrency(totals.expense) }}</strong></span>
         <span>结余 <strong class="tnum">{{ ledger.formatCurrency(totals.income - totals.expense) }}</strong></span>
       </div>
-      <p v-if="totals.missing" class="ht-empty">有 {{ totals.missing }} 笔收支缺少汇率，未计入汇总。</p>
+      <p v-if="filters.type !== 'adjustment' && totals.missing" class="ht-empty">有 {{ totals.missing }} 笔收支缺少汇率，未计入汇总。</p>
       <div v-if="rows.length" class="record-table" tabindex="0" role="region" aria-label="流水明细">
         <table>
-          <thead><tr><th>日期 / 账本</th><th>流水 / 分类</th><th>账户</th><th class="amount">金额</th><th>操作</th></tr></thead>
+          <thead><tr><th>日期 / 账本</th><th>流水 / 分类</th><th>账户</th><th class="amount">{{ filters.type === "adjustment" ? "校准差额" : "金额" }}</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="tx in rows" :key="tx.id">
               <td><span class="tnum">{{ tx.date }}</span><small>{{ tx.book || "默认账本" }}</small></td>
               <td><strong>{{ tx.name }}</strong><small>{{ categoryName(tx) }}<template v-if="tx.remark"> · {{ tx.remark }}</template></small></td>
               <td>{{ tx.account }}<small v-if="tx.toAccount || tx.debtAccount">转至 {{ tx.toAccount || tx.debtAccount }}</small></td>
-              <td class="amount"><span class="tnum" :class="'tone-' + tones[tx.type]">{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}</span><small>{{ types[tx.type] }}<template v-if="tx.originalAmount != null && tx.originalCurrency"> · {{ ledger.formatCurrency(tx.originalAmount, tx.originalCurrency) }}</template></small></td>
+              <td class="amount">
+                <span v-if="filters.type === 'adjustment'" class="tnum">{{ adjustmentDelta(tx) > 0 ? "+" : "" }}{{ ledger.formatCurrency(adjustmentDelta(tx), tx.originalCurrency) }}</span>
+                <span v-else class="tnum" :class="'tone-' + tones[tx.type]">{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}</span>
+                <small>{{ recordTypeLabel(tx) }}<template v-if="filters.type !== 'adjustment' && tx.originalAmount != null && tx.originalCurrency"> · {{ ledger.formatCurrency(tx.originalAmount, tx.originalCurrency) }}</template></small>
+                <small v-if="tx.exchangeRate !== undefined" class="tnum">1 {{ tx.originalCurrency }} = {{ tx.exchangeRate }} {{ tx.currency }}</small>
+                <template v-if="tx.transferExchange">
+                  <small class="tnum">到账 <span class="tone-transfer">{{ ledger.formatCurrency(ledger.transferReceivedAmount(tx) ?? NaN, tx.transferExchange.toCurrency) }}</span></small>
+                  <small class="tnum">1 {{ tx.transferExchange.fromCurrency }} = {{ tx.transferExchange.rate }} {{ tx.transferExchange.toCurrency }}</small>
+                </template>
+              </td>
               <td><div class="row-actions">
-                <button class="ht-btn" type="button" :aria-label="`编辑 ${tx.name}`" @click="ledger.openTransactionEdit(tx)">编辑</button>
+                <button v-if="tx.balanceAdjustment !== 'balance-only'" class="ht-btn" type="button" :aria-label="`编辑 ${tx.name}`" @click="ledger.openTransactionEdit(tx)">编辑</button>
                 <button class="ht-btn" type="button" :aria-label="`删除 ${tx.name}`" @click="deleteError = ''; deleting = tx">删除</button>
               </div></td>
             </tr>

@@ -554,8 +554,11 @@ function toggleAccRowCurrency(id: string) {
 }
 
 function pickAccRowCurrency(group: "asset" | "debt", id: string, code: CurrencyCode) {
-  ledger.updateAccountCurrency(group, id, code);
   openAccCurrencyId.value = null;
+  if (!ledger.updateAccountCurrency(group, id, code)) {
+    accountNotice.value = ledger.getAccountCurrencyChangeError(id, code);
+    return;
+  }
   if (editingAccount.value?.id === id) {
     accountForm.currency = code;
   }
@@ -669,11 +672,7 @@ function submitAccountForm() {
           : undefined,
     });
     if (!ok) {
-      const card = ledger.debtAccounts.find(item => item.id === editingAccount.value?.id);
-      accountModal.error = card && card.currency !== accountForm.currency &&
-        (card.billing?.statements.length || card.billing?.installments.length)
-        ? "该账户有已录入的账单或分期，暂不能更换币种。"
-        : "已存在同名账户。";
+      accountModal.error = ledger.getAccountCurrencyChangeError(editingAccount.value.id, accountForm.currency) || "已存在同名账户。";
       return;
     }
     accountNotice.value = `已更新账户「${cleanName}（主货币 ${accountForm.currency}）」`;
@@ -1702,16 +1701,16 @@ onUnmounted(() => {
                   <span
                     class="tnum acc-bal-inline"
                     :class="{
-                      'is-cash': acc.category === '资金账户',
-                      'is-credit': acc.category === '信用账户',
+                      'is-cash': acc.category === '资金账户' || (acc.category === '信用账户' && acc.balance < 0),
+                      'is-credit': acc.category === '信用账户' && acc.balance >= 0,
                     }"
                   >
-                    {{ acc.category === "信用账户" && acc.balance > 0 ? "-" : ""
-                    }}{{ ledger.formatCurrency(acc.balance, acc.currency) }}
+                    {{ ledger.formatCurrency(acc.category === "信用账户" ? 0 - acc.balance : acc.balance, acc.currency) }}
                   </span>
                   <span v-if="acc.currency !== ledger.baseCurrency" class="tnum">
-                    （≈ {{ ledger.formatCurrency(acc.baseBalance, ledger.baseCurrency) }}）
+                    （≈ {{ ledger.formatCurrency(acc.category === "信用账户" ? 0 - acc.baseBalance : acc.baseBalance, ledger.baseCurrency) }}）
                   </span>
+                  <span v-if="acc.category === '信用账户' && acc.balance < 0"> · 溢缴款</span>
                 </p>
               </div>
             </div>
