@@ -5,16 +5,21 @@
       <div class="wealth-hero__main">
         <div class="wealth-eyebrow">
           <span>净资产</span>
-          <span v-if="ledger.showDemoTrends" class="trend-chip tnum">
-            <TrendingUp theme="outline" size="12" :stroke-width="3.6" />
-            +6.4% 较上月
+          <span
+            v-if="netWorthCompare.hasBaseline && netWorthCompare.percent !== null"
+            class="trend-chip tnum"
+            :class="{ 'trend-chip--down': netWorthCompare.percent < 0 }"
+          >
+            <TrendingUp v-if="netWorthCompare.percent >= 0" theme="outline" size="12" :stroke-width="3.6" />
+            <TrendingDown v-else theme="outline" size="12" :stroke-width="3.6" />
+            {{ netWorthCompare.percent >= 0 ? "+" : "" }}{{ netWorthCompare.percent }}% 较上月末
           </span>
         </div>
 
         <div class="wealth-figure tnum">
-          <span class="wealth-figure__sym">{{ currencySymbol }}</span>
+          <span class="wealth-figure__sym">{{ ledger.netWorth < 0 && !ledger.privacyMode ? "−" : "" }}{{ currencySymbol }}</span>
           <span class="wealth-figure__int">{{ splitAmount(ledger.netWorth).int }}</span>
-          <span class="wealth-figure__dec">.{{ splitAmount(ledger.netWorth).dec }}</span>
+          <span v-if="splitAmount(ledger.netWorth).dec" class="wealth-figure__dec">.{{ splitAmount(ledger.netWorth).dec }}</span>
         </div>
       </div>
 
@@ -43,15 +48,18 @@
       <div class="kpi-cell">
         <div class="kpi-cell__label">
           <span class="kpi-dot kpi-dot--expense" />
-          {{ ledger.isAnnualOverview ? "本年支出" : "本月支出" }}
+          {{ periodKpiLabel }}支出
         </div>
         <div class="kpi-cell__val kpi-cell__val--expense tnum">
           {{ currencySymbol }}{{ splitAmount(ledger.activePeriodExpense).int
-          }}<span class="dec">.{{ splitAmount(ledger.activePeriodExpense).dec }}</span>
+          }}<span v-if="splitAmount(ledger.activePeriodExpense).dec" class="dec">.{{ splitAmount(ledger.activePeriodExpense).dec }}</span>
         </div>
         <div class="kpi-cell__sub">
-          <template v-if="ledger.showDemoTrends && ledger.activePeriodPrefix === ledger.currentMonth">
-            较上月 <span class="delta-good tnum">-13.8%</span>
+          <template v-if="expenseCompare.hasBaseline && expenseCompare.percent !== null">
+            {{ compareLabel }}
+            <span class="tnum" :class="expenseCompare.percent <= 0 ? 'delta-good' : 'delta-warn'">
+              {{ expenseCompare.percent >= 0 ? "+" : "" }}{{ expenseCompare.percent }}%
+            </span>
           </template>
           <template v-else>
             统计区间 <span class="tnum">{{ ledger.activePeriodLabel }}</span>
@@ -62,14 +70,23 @@
       <div class="kpi-cell">
         <div class="kpi-cell__label">
           <span class="kpi-dot kpi-dot--income" />
-          {{ ledger.isAnnualOverview ? "本年收入" : "本月收入" }}
+          {{ periodKpiLabel }}收入
         </div>
         <div class="kpi-cell__val kpi-cell__val--income tnum">
           {{ currencySymbol }}{{ splitAmount(ledger.activePeriodIncome).int
-          }}<span class="dec">.{{ splitAmount(ledger.activePeriodIncome).dec }}</span>
+          }}<span v-if="splitAmount(ledger.activePeriodIncome).dec" class="dec">.{{ splitAmount(ledger.activePeriodIncome).dec }}</span>
         </div>
         <div class="kpi-cell__sub">
-          净结余 <strong class="tnum">{{ formatMoney(ledger.activePeriodIncome - ledger.activePeriodExpense) }}</strong>
+          <template v-if="incomeCompare.hasBaseline && incomeCompare.percent !== null">
+            {{ compareLabel }}
+            <span class="tnum" :class="incomeCompare.percent >= 0 ? 'delta-good' : 'delta-warn'">
+              {{ incomeCompare.percent >= 0 ? "+" : "" }}{{ incomeCompare.percent }}%
+            </span>
+            · 结余 <strong class="tnum">{{ formatMoney(ledger.activePeriodIncome - ledger.activePeriodExpense) }}</strong>
+          </template>
+          <template v-else>
+            净结余 <strong class="tnum">{{ formatMoney(ledger.activePeriodIncome - ledger.activePeriodExpense) }}</strong>
+          </template>
         </div>
       </div>
 
@@ -81,7 +98,7 @@
         </div>
         <div class="kpi-cell__val tnum">
           {{ currencySymbol }}{{ splitAmount(ledger.activeRemainingBudget).int
-          }}<span class="dec">.{{ splitAmount(ledger.activeRemainingBudget).dec }}</span>
+          }}<span v-if="splitAmount(ledger.activeRemainingBudget).dec" class="dec">.{{ splitAmount(ledger.activeRemainingBudget).dec }}</span>
         </div>
         <div
           class="budget-line"
@@ -103,12 +120,22 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { TrendingUp } from "@icon-park/vue-next";
+import { TrendingDown, TrendingUp } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
 
 const ledger = useLedgerStore();
 const formatMoney = (value: number) => ledger.formatCurrency(value);
 const currencySymbol = computed(() => ledger.exchangeRates.find((item) => item.code === ledger.baseCurrency)?.symbol || ledger.baseCurrency);
+const compareLabel = computed(() => ledger.activePeriodComparison.compareLabel);
+const expenseCompare = computed(() => ledger.activePeriodComparison.expense);
+const incomeCompare = computed(() => ledger.activePeriodComparison.income);
+const netWorthCompare = computed(() => ledger.activePeriodComparison.netWorth);
+const periodKpiLabel = computed(() => {
+  if (ledger.isAnnualOverview) return "本年";
+  if (ledger.activePeriodPrefix === ledger.currentMonth) return "本月";
+  const month = Number(ledger.activePeriodPrefix.slice(5, 7));
+  return month >= 1 && month <= 12 ? `${month} 月` : "本月";
+});
 
 const assetRatio = computed(() => {
   const sum = ledger.totalAssets + ledger.creditDebt;
@@ -118,8 +145,9 @@ const assetRatio = computed(() => {
 const debtRatio = computed(() => Math.max(0, 100 - assetRatio.value));
 
 function splitAmount(value: number) {
+  if (ledger.privacyMode) return { int: "****", dec: "" };
   if (!Number.isFinite(value)) return { int: "—", dec: "–" };
-  const fixed = value.toFixed(2);
+  const fixed = Math.abs(value).toFixed(2);
   const [rawInt, dec] = fixed.split(".");
   const int = Number(rawInt).toLocaleString("zh-CN");
   return { int, dec };
@@ -166,6 +194,16 @@ function splitAmount(value: number) {
   background: var(--ht-money-income-bg);
   color: #218f6a;
   font-size: 11.5px;
+  font-weight: 600;
+
+  &--down {
+    background: var(--ht-money-expense-bg);
+    color: var(--ht-money-expense);
+  }
+}
+
+.delta-warn {
+  color: var(--ht-money-expense);
   font-weight: 600;
 }
 

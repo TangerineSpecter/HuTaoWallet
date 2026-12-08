@@ -41,7 +41,7 @@
         </div>
 
         <div class="reminder-row__bottom">
-          <span class="repay-amount tnum">{{ item.currency ? ledger.formatCurrency(item.amount, item.currency) : formatMoney(item.amount) }}</span>
+          <span class="repay-amount tnum">{{ ledger.formatCurrency(item.amount, item.currency || ledger.baseCurrency) }}</span>
           <div class="reminder-actions">
           <button v-if="item.creditAccount && !item.paid" type="button" class="ack-btn" @click="openRepayment(item)">记还款</button>
           <button v-if="item.ruleId && !item.paid" type="button" class="ack-btn" @click="openOccurrence(item)">入账</button>
@@ -69,10 +69,8 @@ import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { computed } from "vue";
 import { Right, Check } from "@icon-park/vue-next";
 import { useLedgerStore, type LedgerReminder } from "@/store/ledger";
-import { utils } from "@/utils/utils";
 
 const ledger = useLedgerStore();
-const { formatMoney } = utils;
 
 const pendingCount = computed(
   () => ledger.currentReminders.filter((item) => !item.paid).length
@@ -273,7 +271,7 @@ function openOccurrence(item: LedgerReminder) {
 .repay-amount {
   font-size: 16px;
   font-weight: 700;
-  color: var(--ht-money-expense);
+  color: var(--ht-money-repay);
 }
 
 .ack-btn {

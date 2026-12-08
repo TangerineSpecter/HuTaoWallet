@@ -54,11 +54,11 @@
                     class="payoff-chip tnum"
                     @click.prevent="fillDebtPayoff"
                   >
-                    还清欠款 {{ ledger.formatCurrency(selectedDebtMeta.balance, selectedDebtMeta.currency) }}
+                    还清欠款 {{ ledger.formatCurrency(selectedDebtMeta.balance, selectedDebtMeta.currency, { bypassPrivacy: true }) }}
                   </button>
 
                   <!-- 定制清瓷币种切换下拉 -->
-                  <div v-if="!transferPair" class="currency-pill-wrap" ref="currencyWrapRef">
+                  <div v-if="!transferPair && form.type !== 2" class="currency-pill-wrap" ref="currencyWrapRef">
                     <button
                       type="button"
                       class="currency-pill tnum"
@@ -130,15 +130,23 @@
                 <span class="amount-box__currency tnum">{{ amountSymbol }}</span>
                 <input
                   v-model="form.amountText"
-                  type="number"
+                  type="text"
                   inputmode="decimal"
-                  step="0.01"
-                  min="0.01"
+                  autocomplete="off"
                   :required="!legacyTransferWithoutAmount"
                   :readonly="editingCalibration"
-                  placeholder="0.00"
+                  placeholder="0.00（支持 38+12 算式）"
                   class="amount-box__input tnum"
+                  @blur="settleAmountExpression"
                 />
+                <span
+                  v-if="amountEval.hasOperator && amountEval.valid"
+                  class="amount-box__calc-chip tnum"
+                  title="点击填入计算结果"
+                  @click.prevent="settleAmountExpression"
+                >
+                  = {{ amountEval.value.toFixed(2) }}
+                </span>
               </label>
 
               <div class="amount-box__meta tnum">
@@ -159,6 +167,8 @@
                   </label>
                   <span class="amount-box__converted" aria-live="polite">到账 <span class="transfer-credit-amount">{{ transferReceivedText }}</span></span>
                 </template>
+                <span v-else-if="form.type === 2">同币种转账，直接从转出账户扣款</span>
+                <span v-else-if="form.type === 3">按还款金额币种记账，其他币种账户按当前汇率折算</span>
                 <span v-else-if="form.currency === entryCurrency">以 {{ entryCurrency }} 直接入账</span>
                 <template v-else>
                   <label class="amount-box__rate">
@@ -182,7 +192,7 @@
             </div>
 
             <p v-if="legacyTransferWithoutAmount" class="record-legacy-note">
-              旧流水缺少可用汇率，可直接保存备注等信息。修改结算时请填写转出金额和汇率。
+              旧流水缺少可用汇率，可直接保存备注等信息；旧流水未参与余额计算，修改金额不会改动账户余额。如需计入余额，请删除后重新记一笔。
             </p>
 
             <!-- 动态业务区（锁定最小高度，切换 Tab 时卡片高度保持稳定） -->
@@ -216,7 +226,7 @@
                 <Transition name="picker-pop">
                   <div v-if="activeAccountMenu === 'from'" class="account-popover" role="listbox" aria-label="选择转出账户">
                     <div
-                      v-for="group in groupedAssetAccounts"
+                      v-for="group in groupedTransferAccounts"
                       :key="group.category"
                       class="account-popover__group"
                     >
@@ -298,7 +308,7 @@
                 <Transition name="picker-pop">
                   <div v-if="activeAccountMenu === 'to'" class="account-popover account-popover--right" role="listbox" aria-label="选择转入账户">
                     <div
-                      v-for="group in groupedAssetAccounts"
+                      v-for="group in groupedTransferAccounts"
                       :key="group.category"
                       class="account-popover__group"
                     >
@@ -440,39 +450,46 @@
 
                 <Transition name="picker-pop">
                   <div v-if="activeAccountMenu === 'debt'" class="account-popover account-popover--right" role="listbox" aria-label="选择偿还欠款账户">
-                    <button
-                      v-for="debt in ledger.debtAccounts"
-                      :key="debt.id"
-                      type="button"
-                      role="option"
-                      class="account-option"
-                      :class="{ 'is-selected': form.debtAccount === debt.name }"
-                      :aria-selected="form.debtAccount === debt.name"
-                      @click="pickDebtAccount(debt.name)"
+                    <div
+                      v-for="group in groupedDebtAccounts"
+                      :key="group.category"
+                      class="account-popover__group"
                     >
-                      <span class="account-option__left">
-                        <span class="account-option__icon">
-                          <AccountIcon class="account-mini-svg" :icon="debt.path" />
-                        </span>
-                        <span class="account-option__info">
-                          <span class="account-option__name">{{ debt.name }}</span>
-                          <span class="account-option__remark tnum">
-                            {{
-                              debt.balance > 0
-                                ? `待还 ${ledger.formatCurrency(debt.balance, debt.currency)}`
-                                : `${debt.remark} · ${debt.currency}`
-                            }}
+                      <div class="account-popover__group-title">{{ group.category }}</div>
+                      <button
+                        v-for="debt in group.items"
+                        :key="debt.id"
+                        type="button"
+                        role="option"
+                        class="account-option"
+                        :class="{ 'is-selected': form.debtAccount === debt.name }"
+                        :aria-selected="form.debtAccount === debt.name"
+                        @click="pickDebtAccount(debt.name)"
+                      >
+                        <span class="account-option__left">
+                          <span class="account-option__icon">
+                            <AccountIcon class="account-mini-svg" :icon="debt.path" />
+                          </span>
+                          <span class="account-option__info">
+                            <span class="account-option__name">{{ debt.name }}</span>
+                            <span class="account-option__remark tnum">
+                              {{
+                                debt.balance > 0
+                                  ? `待还 ${ledger.formatCurrency(debt.balance, debt.currency, { bypassPrivacy: true })}`
+                                  : `${debt.remark} · ${debt.currency}`
+                              }}
+                            </span>
                           </span>
                         </span>
-                      </span>
-                      <Check
-                        v-if="form.debtAccount === debt.name"
-                        theme="outline"
-                        size="14"
-                        :stroke-width="3.5"
-                        class="account-option__check"
-                      />
-                    </button>
+                        <Check
+                          v-if="form.debtAccount === debt.name"
+                          theme="outline"
+                          size="14"
+                          :stroke-width="3.5"
+                          class="account-option__check"
+                        />
+                      </button>
+                    </div>
                   </div>
                 </Transition>
               </div>
@@ -689,6 +706,20 @@
               </label>
             </div>
 
+            <!-- 报销与统计口径选项（仅收支模式显示） -->
+            <div v-if="!isFlowMode && !editingCalibration" class="record-flags">
+              <label v-if="form.type === 0" class="flag-chip" :class="{ 'is-checked': form.reimbursable }">
+                <input v-model="form.reimbursable" type="checkbox" />
+                <span>标记为待报销</span>
+                <small>入账至支出明细并同步到报销管理</small>
+              </label>
+              <label class="flag-chip" :class="{ 'is-checked': form.excludeFromReports }">
+                <input v-model="form.excludeFromReports" type="checkbox" />
+                <span>不计入收支统计</span>
+                <small>保留余额变动，不计入月报与预算</small>
+              </label>
+            </div>
+
             <!-- 通用标签（跨账本通用，支持多选） -->
             <div v-if="ledger.tags.length" class="tag-picker-block">
               <div class="tag-picker-head">
@@ -716,10 +747,19 @@
             </div>
 
             <p v-if="editingTransaction && !editingTransaction.balanceEffects" class="record-legacy-note">
-              这笔旧流水缺少原始余额变动。修改金额或账户时，会按当前可用汇率回算。
+              这笔旧流水未参与账户余额计算，编辑或删除不会改动余额。如需修正账户余额，请使用「余额校准」；如需计入余额，请删除后重新记一笔。
             </p>
+            <p v-if="templateSavedNotice" class="record-template-notice" role="status">{{ templateSavedNotice }}</p>
             <p v-if="submitError" class="record-submit-error" role="alert">{{ submitError }}</p>
             <div class="modal-footer">
+              <button
+                v-if="!editingCalibration"
+                type="button"
+                class="btn-template"
+                @click="saveAsTemplate"
+              >
+                存为模板
+              </button>
               <button type="button" class="btn-secondary" @click="ledger.closeRecordModal()">
                 取消
               </button>
@@ -741,6 +781,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { convertToAccountCents, currencyUnitCents, toAccountCents, transferCreditCents, type TransferExchange } from "../../../server/src/walletMoney";
+import { evaluateAmountExpression } from "@/utils/mathExpression";
 import {
   categoryMetaList,
   useLedgerStore,
@@ -762,6 +803,7 @@ const typeOptions: { label: string; value: RecordType; tone: string }[] = [
 ];
 
 const submitError = ref("");
+const templateSavedNotice = ref("");
 const editingTransaction = computed(() => {
   const id = ledger.recordPreset?.editId;
   return id ? ledger.transactions.find(tx => tx.id === id) : undefined;
@@ -785,7 +827,18 @@ const form = reactive({
   debtAccount: "招商银行信用卡",
   date: TODAY_STR,
   remark: "",
+  reimbursable: false,
+  excludeFromReports: false,
 });
+
+const amountEval = computed(() => evaluateAmountExpression(form.amountText));
+const parsedAmount = computed(() => (amountEval.value.valid ? amountEval.value.value : Number(form.amountText)));
+
+function settleAmountExpression() {
+  if (amountEval.value.valid && amountEval.value.hasOperator) {
+    form.amountText = String(amountEval.value.value);
+  }
+}
 
 type AccountMenuKey = "single" | "from" | "to" | "payFrom" | "debt" | null;
 const activeAccountMenu = ref<AccountMenuKey>(null);
@@ -845,31 +898,42 @@ const activeTransferExchange = computed<TransferExchange | undefined>(() => {
   const rate = Number(transferRateText.value);
   const tx = editingTransaction.value;
   const saved = tx?.transferExchange;
-  if (tx?.account === form.account && tx.toAccount === form.toAccount && tx.amount === Number(form.amountText) &&
+  if (tx?.account === form.account && tx.toAccount === form.toAccount && tx.amount === parsedAmount.value &&
       saved?.rate === rate && saved.fromCurrency === pair.fromCurrency && saved.toCurrency === pair.toCurrency) return saved;
   return { ...pair, rate, settlementUnit: "currency" };
 });
 const transferReceivedCents = computed(() => activeTransferExchange.value
-  ? transferCreditCents(Number(form.amountText), activeTransferExchange.value) : NaN);
-const transferReceivedText = computed(() => ledger.formatCurrency(transferReceivedCents.value / 100, transferPair.value?.toCurrency));
+  ? transferCreditCents(parsedAmount.value, activeTransferExchange.value) : NaN);
+const transferReceivedText = computed(() => ledger.formatCurrency(transferReceivedCents.value / 100, transferPair.value?.toCurrency, { bypassPrivacy: true }));
 
 const selectedDebtMeta = computed(() =>
   ledger.debtAccounts.find((d) => d.name === form.debtAccount)
 );
 
-const accountCategoryOrder = ["资金账户", "充值账户", "理财账户"] as const;
+const accountCategoryOrder = ["资金账户", "充值账户", "理财账户", "应收应付"] as const;
 const groupedAssetAccounts = computed(() =>
   accountCategoryOrder
     .map((category) => ({
-      category,
+      category: category === "应收应付" ? "应收应付（借出 / 押金 / 代垫）" : category,
       items: ledger.accounts.filter((acc) => acc.category === category),
     }))
     .filter((group) => group.items.length > 0)
 );
 
+const groupedTransferAccounts = computed(() => [
+  ...groupedAssetAccounts.value,
+  ...(ledger.payableAccounts.length ? [{ category: "应收应付（借入 / 应付）", items: ledger.payableAccounts }] : []),
+]);
+
+const groupedDebtAccounts = computed(() => [
+  ...(ledger.creditCardAccounts.length ? [{ category: "信用账户", items: ledger.creditCardAccounts }] : []),
+  ...(ledger.payableAccounts.length ? [{ category: "应收应付（借入 / 应付）", items: ledger.payableAccounts }] : []),
+]);
+
 const groupedSingleAccounts = computed(() => [
   ...groupedAssetAccounts.value,
-  ...(ledger.debtAccounts.length ? [{ category: "信用账户", items: ledger.debtAccounts }] : []),
+  ...(ledger.creditCardAccounts.length ? [{ category: "信用账户", items: ledger.creditCardAccounts }] : []),
+  ...(ledger.payableAccounts.length ? [{ category: "应收应付（借入 / 应付）", items: ledger.payableAccounts }] : []),
 ]);
 const recordCategories = computed(() =>
   ledger.getCategoriesForBook(ledger.recordPreset?.book ?? ledger.currentBook)
@@ -927,18 +991,18 @@ watch(() => form.currency, () => { customRateText.value = null; }, { flush: "syn
 
 const originalUnchanged = computed(() => {
   const previous = editingTransaction.value;
-  return Boolean(previous && Number(form.amountText) === (previous.originalAmount ?? previous.amount) &&
+  return Boolean(previous && parsedAmount.value === (previous.originalAmount ?? previous.amount) &&
     form.currency === (previous.originalCurrency ?? previous.currency ?? "CNY") &&
     appliedRate.value === (existingRate.value ?? 1));
 });
 const entryAmount = computed(() => {
   const previous = editingTransaction.value;
   if (originalUnchanged.value && previous) return previous.amount;
-  const original = Number(form.amountText);
+  const original = parsedAmount.value;
   if (original === 0 && appliedRate.value > 0) return 0;
   return convertToAccountCents(original, appliedRate.value, currencyUnitCents(entryCurrency.value)) / 100;
 });
-const convertedPreviewText = computed(() => ledger.formatCurrency(entryAmount.value, entryCurrency.value));
+const convertedPreviewText = computed(() => ledger.formatCurrency(entryAmount.value, entryCurrency.value, { bypassPrivacy: true }));
 
 const amountBoxLabel = computed(() => {
   if (transferPair.value) return `转出金额 (${transferPair.value.fromCurrency})`;
@@ -1031,6 +1095,7 @@ function pickPayFromAccount(name: string) {
 
 function pickDebtAccount(name: string) {
   form.debtAccount = name;
+  if (!currencySelected.value && !form.amountText) form.currency = ledger.getAccountCurrency(name);
   activeAccountMenu.value = null;
 }
 
@@ -1050,6 +1115,7 @@ function pickTransferAccount(side: "from" | "to", name: string) {
     form.toAccount = name;
   }
   if (wasCrossCurrency && !transferPair.value) form.currency = ledger.getAccountCurrency(form.account);
+  if (form.type === 2) form.currency = ledger.getAccountCurrency(form.account);
   activeAccountMenu.value = null;
 }
 
@@ -1058,6 +1124,7 @@ function swapTransferAccounts() {
   form.account = form.toAccount;
   form.toAccount = prevFrom;
   if (!currencySelected.value) form.currency = ledger.getAccountCurrency(form.account);
+  if (form.type === 2) form.currency = ledger.getAccountCurrency(form.account);
 }
 
 function toggleDatePicker() {
@@ -1115,9 +1182,26 @@ function selectType(type: RecordType) {
     form.subCategory = first.subCategories[0]?.name || "";
     form.icon = first.subCategories[0]?.icon || first.icon;
   }
-  if (type === 2 && form.account === form.toAccount) {
-    const fallback = ledger.accounts.find((a) => a.name !== form.account);
-    if (fallback) form.toAccount = fallback.name;
+  if (type === 2) {
+    const transferPool = [...ledger.accounts, ...ledger.payableAccounts];
+    if (!transferPool.some((account) => account.name === form.account)) {
+      form.account = transferPool[0]?.name ?? "";
+    }
+    if (!transferPool.some((account) => account.name === form.toAccount)) {
+      form.toAccount = transferPool.find((account) => account.name !== form.account)?.name ?? "";
+    }
+    if (form.account === form.toAccount) {
+      const fallback = transferPool.find((a) => a.name !== form.account);
+      if (fallback) form.toAccount = fallback.name;
+    }
+    form.currency = ledger.getAccountCurrency(form.account);
+  } else if (type === 3) {
+    if (!ledger.accounts.some((account) => account.name === form.account)) {
+      form.account = ledger.accounts[0]?.name ?? "";
+    }
+    if (!currencySelected.value && selectedDebtMeta.value) {
+      form.currency = selectedDebtMeta.value.currency;
+    }
   }
 }
 
@@ -1205,6 +1289,7 @@ watch(
     currencyMenuOpen.value = false;
     if (!open) return;
     submitError.value = "";
+    templateSavedNotice.value = "";
     const preset = ledger.recordPreset;
     currencySelected.value = Boolean(preset?.editId);
     customRateText.value = null;
@@ -1247,6 +1332,8 @@ watch(
     form.date = preset?.date || ledger.selectedDate || walletToday();
     form.remark = preset?.remark ?? "";
     form.tags = preset?.tags ? [...preset.tags] : [];
+    form.reimbursable = preset?.type === 0 || preset?.type === undefined ? Boolean(preset?.reimbursable) : false;
+    form.excludeFromReports = Boolean(preset?.excludeFromReports);
 
     const [y, m] = form.date.split("-").map(Number);
     if (y && m) {
@@ -1256,9 +1343,52 @@ watch(
   }
 );
 
+function saveAsTemplate() {
+  submitError.value = "";
+  templateSavedNotice.value = "";
+  const amount = amountEval.value.valid ? amountEval.value.value : NaN;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    submitError.value = "请先填写有效金额，再存为常用模板。";
+    return;
+  }
+  if (!fromAccountMeta.value) {
+    submitError.value = "请先选择账户，再存为常用模板。";
+    return;
+  }
+  if (form.type === 2 && (!toAccountMeta.value || form.account === form.toAccount)) {
+    submitError.value = "请先选择不同的转出与转入账户。";
+    return;
+  }
+  if (form.type === 3 && !selectedDebtMeta.value) {
+    submitError.value = "请先选择要还款的负债账户。";
+    return;
+  }
+  const label = (form.name || form.subCategory || form.category || (form.type === 2 ? `${form.account}→${form.toAccount}` : `还${form.debtAccount}`)).trim();
+  const ok = ledger.addTemplate({
+    label,
+    name: form.name || label,
+    category: form.type === 2 ? "转账" : form.type === 3 ? "还款" : form.category,
+    subCategory: form.type === 2 || form.type === 3 ? "" : form.subCategory,
+    amount,
+    account: form.account,
+    ...(form.type === 2 ? { toAccount: form.toAccount } : {}),
+    ...(form.type === 3 ? { debtAccount: form.debtAccount } : {}),
+    type: form.type,
+    icon: form.type === 2 ? "#icon-zhuanzhang" : form.type === 3 ? "#icon-duizhangdan" : form.icon,
+    remark: form.remark,
+    book: ledger.recordPreset?.book ?? ledger.currentBook,
+    ...(form.type === 0 && form.reimbursable ? { reimbursable: true } : {}),
+    ...(form.excludeFromReports ? { excludeFromReports: true } : {}),
+  });
+  if (ok) {
+    templateSavedNotice.value = `已将「${label}」存入快捷模板，可在顶栏、首页或设置中一键套用。`;
+  }
+}
+
 function submitRecord() {
   if (ledger.savingWallet || ledger.resettingWallet) return;
   submitError.value = "";
+  templateSavedNotice.value = "";
   const previous = editingTransaction.value;
   if (previous?.balanceAdjustment === "cash-flow") {
     const saved = ledger.addTransaction({
@@ -1273,9 +1403,9 @@ function submitRecord() {
   const transferMetadata = {
     name: form.name || "账户转账", tags: [...form.tags], date: form.date, remark: form.remark,
   };
-  const originalAmount = Number(form.amountText);
-  if (legacy && customTransferRate.value === null &&
-      (originalAmount === legacyTransferAmount.value || (legacyTransferWithoutAmount.value && form.amountText === ""))) {
+  const originalAmount = amountEval.value.valid ? amountEval.value.value : Number(form.amountText);
+  if (legacy && legacyTransferWithoutAmount.value && form.amountText === "" &&
+      customTransferRate.value === null) {
     if (ledger.addTransaction({ ...legacy, ...transferMetadata }, legacy.id)) ledger.closeRecordModal();
     else submitError.value = "无法保存这笔转账，请重新打开后再试。";
     return;
@@ -1318,6 +1448,37 @@ function submitRecord() {
     else submitError.value = "无法更新转出或转入账户余额，请检查金额后重试。";
     return;
   }
+
+  if (form.type === 2) {
+    const fromCurrency = fromAccountMeta.value.currency;
+    const saved = ledger.addTransaction({
+      ...transferMetadata,
+      type: 2, category: "转账", icon: "#icon-zhuanzhang",
+      account: form.account, toAccount: form.toAccount, book: preset?.book,
+      amount: originalAmount, currency: fromCurrency,
+      originalAmount, originalCurrency: fromCurrency,
+      remark: transferMetadata.remark || (previous ? "" : `${form.account} 转入 ${form.toAccount}`),
+    }, preset?.editId);
+    if (saved) ledger.closeRecordModal();
+    else submitError.value = "无法更新转出或转入账户余额，请检查金额后重试。";
+    return;
+  }
+
+  if (form.type === 3) {
+    // 还款按用户填写的还款币种记录，信用卡到账金额由账户币种和当前汇率折算。
+    const saved = ledger.addTransaction({
+      ...transferMetadata,
+      type: 3, category: "还款", icon: "#icon-duizhangdan",
+      account: form.account, debtAccount: form.debtAccount, book: preset?.book,
+      amount: originalAmount, currency: form.currency,
+      originalAmount, originalCurrency: form.currency,
+      remark: transferMetadata.remark || (previous ? "" : `${form.account} 还款 ${form.debtAccount}`),
+    }, preset?.editId);
+    if (saved) ledger.closeRecordModal();
+    else submitError.value = "无法更新付款账户或信用账户余额，请检查币种和金额后重试。";
+    return;
+  }
+
   const rate = appliedRate.value;
   if (!Number.isFinite(rate) || rate <= 0) {
     submitError.value = "请输入大于 0 的入账汇率。";
@@ -1348,38 +1509,17 @@ function submitRecord() {
     return previous ? form.remark : (form.remark || fallback) + foreignTag;
   }
 
-  let saved: boolean;
-  if (form.type === 2) {
-    saved = ledger.addTransaction({
-      ...base,
-      type: 2,
-      category: "转账",
-      icon: "#icon-zhuanzhang",
-      name: form.name || "账户转账",
-      toAccount: form.toAccount,
-      remark: remark(`${form.account} 转入 ${form.toAccount}`),
-    }, preset?.editId);
-  } else if (form.type === 3) {
-    saved = ledger.addTransaction({
-      ...base,
-      type: 3,
-      category: "还款",
-      icon: "#icon-duizhangdan",
-      name: form.name || `${form.debtAccount}还款`,
-      debtAccount: form.debtAccount,
-      remark: remark(`${form.account} 还款 ${form.debtAccount}`),
-    }, preset?.editId);
-  } else {
-    saved = ledger.addTransaction({
-      ...base,
-      type: form.type,
-      category: form.category,
-      subCategory: previous ? form.subCategory : form.subCategory || form.category,
-      icon: form.icon,
-      name: form.name || form.subCategory || form.category,
-      remark: remark(`${form.account} · ${form.subCategory || form.category}`),
-    }, preset?.editId);
-  }
+  const saved = ledger.addTransaction({
+    ...base,
+    type: form.type,
+    category: form.category,
+    subCategory: previous ? form.subCategory : form.subCategory || form.category,
+    icon: form.icon,
+    name: form.name || form.subCategory || form.category,
+    remark: remark(`${form.account} · ${form.subCategory || form.category}`),
+    reimbursable: form.type === 0 ? form.reimbursable : undefined,
+    excludeFromReports: form.excludeFromReports,
+  }, preset?.editId);
   if (saved) ledger.closeRecordModal();
   else submitError.value = preset?.occurrence && !preset.editId && ledger.bookedOccurrences.has(preset.occurrence)
     ? "该周期账单本月已入账。"
@@ -1397,6 +1537,82 @@ function submitRecord() {
 .record-submit-error {
   margin: 0;
   color: var(--ht-accent);
+  font-size: 12.5px;
+}
+
+.record-template-notice {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ht-money-income-ink);
+}
+
+.amount-box__calc-chip {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line-strong);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ht-ink);
+  cursor: pointer;
+}
+
+.record-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.flag-chip {
+  flex: 1 1 180px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface-subtle);
+  font-size: 12.5px;
+  color: var(--ht-ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+
+  input {
+    margin: 0;
+    accent-color: var(--modal-tone, var(--ht-accent));
+  }
+
+  small {
+    width: 100%;
+    padding-left: 20px;
+    font-size: 11px;
+    color: var(--ht-ink-muted);
+  }
+
+  &.is-checked {
+    border-color: var(--modal-tone-border, var(--ht-accent-border));
+    background: var(--modal-tone-bg, var(--ht-accent-soft));
+  }
+}
+
+.btn-template {
+  margin-right: auto;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 10px;
+  border: 1px dashed var(--ht-line-strong);
+  background: var(--ht-surface);
+  color: var(--ht-ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--modal-tone, var(--ht-accent));
+    color: var(--ht-ink);
+  }
 }
 
 .modal-backdrop {
@@ -2409,9 +2625,20 @@ function submitRecord() {
 .modal-footer {
   padding-top: 14px;
   border-top: 1px solid var(--ht-line);
-  display: grid;
-  grid-template-columns: 1fr 1.6fr;
+  display: flex;
+  align-items: center;
   gap: 10px;
+
+  .btn-secondary {
+    min-width: 82px;
+    padding: 0 16px;
+    flex: none;
+  }
+
+  .btn-submit {
+    flex: 1;
+    min-width: 112px;
+  }
 }
 
 .btn-secondary {

@@ -49,7 +49,10 @@ export function statementProgress(statement: CreditStatement, account: DebtAccou
   let paid = 0;
   let unverified = 0;
   for (const tx of transactions) {
-    if (tx.type !== 3 || tx.debtAccount !== account.name || tx.date <= statement.closedOn || tx.date > today) continue;
+    // 还款类型，以及直接转入信用账户的转账，都视为对信用卡的还款。
+    const repayment = (tx.type === 3 && tx.debtAccount === account.name) ||
+      (tx.type === 2 && tx.toAccount === account.name);
+    if (!repayment || tx.date <= statement.closedOn || tx.date > today) continue;
     const effect = tx.balanceEffects?.find(item => item.accountId === account.id);
     if (effect) paid += Math.max(0, -effect.cents);
     else unverified++;

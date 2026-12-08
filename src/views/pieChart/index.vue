@@ -2,12 +2,15 @@
 import AccountIcon from "@/components/wallet/AccountIcon.vue";
 import { walletToday } from "@/utils/walletDate";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import * as echarts from "echarts";
+import echarts, { type ECharts, type SeriesOption } from "@/utils/echarts";
 import { BookOpen, CalendarThree, Check, Left, Right } from "@icon-park/vue-next";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
-import { useLedgerStore, type RecordType } from "@/store/ledger";
+import NetWorthChartPanel from "@/views/pieChart/NetWorthChartPanel.vue";
+import { shiftDays, shiftMonth } from "../../../server/src/walletSchedule";
+import { calcChangeComparison } from "@/utils/financeAnalytics";
+import { useLedgerStore, type LedgerTransaction, type RecordType } from "@/store/ledger";
 import {
   MONEY_CHANNEL_PALETTE,
   MONEY_CHART_PALETTE_EXPENSE,
@@ -18,6 +21,9 @@ import { weekLabels } from "@/views/walletDemoData";
 
 const ledger = useLedgerStore();
 const formatMoney = (value: number) => ledger.formatCurrency(value);
+const baseSymbol = computed(() =>
+  ledger.exchangeRates.find(item => item.code === ledger.baseCurrency)?.symbol || ledger.baseCurrency
+);
 const TODAY_STR = walletToday();
 const [todayYear, todayMonth] = TODAY_STR.split("-").map(Number);
 const calendarWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
@@ -55,6 +61,13 @@ function txIconTone(type: RecordType): "expense" | "income" | "transfer" | "repa
   if (type === 1) return "income";
   if (type === 2) return "transfer";
   return "repay";
+}
+
+function recordDisplayAmount(tx: LedgerTransaction) {
+  if ((tx.type === 2 || tx.type === 3) && tx.originalAmount != null && tx.originalCurrency) {
+    return { amount: tx.originalAmount, currency: tx.originalCurrency };
+  }
+  return { amount: tx.amount, currency: tx.currency || "CNY" };
 }
 
 function shiftPeriod(delta: number) {
@@ -212,21 +225,19 @@ const subBarChartEl = ref<HTMLDivElement>();
 const weekdayChartEl = ref<HTMLDivElement>();
 const tagChartEl = ref<HTMLDivElement>();
 
-let weekChart: echarts.ECharts | undefined;
-let cumChart: echarts.ECharts | undefined;
-let donutChart: echarts.ECharts | undefined;
-let subBarChart: echarts.ECharts | undefined;
-let weekdayChart: echarts.ECharts | undefined;
-let tagChart: echarts.ECharts | undefined;
+let weekChart: ECharts | undefined;
+let cumChart: ECharts | undefined;
+let donutChart: ECharts | undefined;
+let subBarChart: ECharts | undefined;
+let weekdayChart: ECharts | undefined;
+let tagChart: ECharts | undefined;
 const observers: ResizeObserver[] = [];
 
 const tagStats = computed(() =>
   ledger.getTagStats(tagStatType.value, selectedStatBooks.value, activeDatePrefix.value)
 );
 
-const tagTotalAmount = computed(() =>
-  tagStats.value.reduce((sum, item) => sum + item.amount, 0)
-);
+const tagTotalAmount = computed(() => tagStats.value[0]?.uniqueAmount ?? 0);
 
 const scopedTransactions = computed(() =>
   ledger.reportTransactions.filter(
@@ -253,6 +264,56 @@ const income = computed(() =>
   )
 );
 const netBalance = computed(() => Number((income.value - expense.value).toFixed(2)));
+
+function sumScopedByPrefix(prefix: string, targetType: 0 | 1) {
+  return Number(
+    ledger.reportTransactions
+      .filter(
+        (tx) =>
+          tx.type === targetType &&
+          tx.date.startsWith(prefix) &&
+          selectedBookSet.value.has(tx.book || "默认账本")
+      )
+      .reduce((sum, tx) => sum + ledger.reportAmount(tx), 0)
+      .toFixed(2)
+  );
+}
+
+const periodComparisons = computed(() => {
+  const prefix = activeDatePrefix.value;
+  if (granularity.value === "year") {
+    const prevYear = String(Number(prefix) - 1);
+    return {
+      momLabel: "",
+      yoyLabel: "较去年",
+      incomeMom: null,
+      expenseMom: null,
+      incomeYoy: calcChangeComparison(income.value, sumScopedByPrefix(prevYear, 1)),
+      expenseYoy: calcChangeComparison(expense.value, sumScopedByPrefix(prevYear, 0)),
+    };
+  }
+  if (granularity.value === "month") {
+    const prevMonth = shiftMonth(prefix, -1);
+    const sameMonthLastYear = `${Number(prefix.slice(0, 4)) - 1}${prefix.slice(4)}`;
+    return {
+      momLabel: "环比",
+      yoyLabel: "同比",
+      incomeMom: calcChangeComparison(income.value, sumScopedByPrefix(prevMonth, 1)),
+      expenseMom: calcChangeComparison(expense.value, sumScopedByPrefix(prevMonth, 0)),
+      incomeYoy: calcChangeComparison(income.value, sumScopedByPrefix(sameMonthLastYear, 1)),
+      expenseYoy: calcChangeComparison(expense.value, sumScopedByPrefix(sameMonthLastYear, 0)),
+    };
+  }
+  const prevDay = shiftDays(prefix, -1);
+  return {
+    momLabel: "较昨日",
+    yoyLabel: "",
+    incomeMom: calcChangeComparison(income.value, sumScopedByPrefix(prevDay, 1)),
+    expenseMom: calcChangeComparison(expense.value, sumScopedByPrefix(prevDay, 0)),
+    incomeYoy: null,
+    expenseYoy: null,
+  };
+});
 
 const scopedSavingsRate = computed(() => {
   if (income.value <= 0) return 0;
@@ -313,6 +374,7 @@ const bookBreakdown = computed(() => {
 });
 
 function splitAmount(value: number) {
+  if (ledger.privacyMode) return { int: "****", dec: "" };
   const fixed = Math.abs(value).toFixed(2);
   const [rawInt, dec] = fixed.split(".");
   return { int: Number(rawInt).toLocaleString("zh-CN"), dec };
@@ -612,7 +674,7 @@ const tooltipBase = {
 function renderWeekChart() {
   if (!weekChart) return;
   const { labels, expArr, incArr } = trendSummary.value;
-  const series: echarts.SeriesOption[] = [];
+  const series: SeriesOption[] = [];
 
   if (chartMode.value !== "支出") {
     series.push({
@@ -670,7 +732,7 @@ function renderWeekChart() {
         axisLabel: {
           color: "#969aa3",
           fontSize: 11.5,
-          formatter: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${v}`),
+          formatter: (v: number) => (ledger.privacyMode ? "****" : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${v}`),
         },
         splitLine: { lineStyle: { color: "rgba(20, 21, 24, 0.06)", type: "dashed" } },
       },
@@ -726,7 +788,7 @@ function renderCumChart() {
         axisLabel: {
           color: "#969aa3",
           fontSize: 11.5,
-          formatter: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : `${v}`),
+          formatter: (v: number) => (ledger.privacyMode ? "****" : v >= 1000 ? `${(v / 1000).toFixed(0)}k` : `${v}`),
         },
         splitLine: { lineStyle: { color: "rgba(20, 21, 24, 0.06)", type: "dashed" } },
       },
@@ -844,7 +906,7 @@ function renderSubBarChart() {
             position: "right",
             color: "#5e626b",
             fontSize: 11.5,
-            formatter: (p: { value: number }) => `¥${p.value.toLocaleString("zh-CN")}`,
+            formatter: (p: { value: number }) => ledger.formatCurrency(p.value),
           },
         },
       ],
@@ -887,7 +949,7 @@ function renderWeekdayChart() {
         axisLabel: {
           color: "#969aa3",
           fontSize: 11.5,
-          formatter: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${v}`),
+          formatter: (v: number) => (ledger.privacyMode ? "****" : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${v}`),
         },
         splitLine: { lineStyle: { color: "rgba(20, 21, 24, 0.06)", type: "dashed" } },
       },
@@ -960,7 +1022,7 @@ function renderTagChart() {
             fontSize: 11.5,
             formatter: (p: unknown) => {
               const val = (p as { value: number }).value;
-              return `¥${val.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
+              return ledger.formatCurrency(val);
             },
           },
         },
@@ -970,7 +1032,7 @@ function renderTagChart() {
   );
 }
 
-function observe(el: HTMLElement | undefined, instance: echarts.ECharts | undefined) {
+function observe(el: HTMLElement | undefined, instance: ECharts | undefined) {
   if (!el || !instance) return;
   const ro = new ResizeObserver(() => instance.resize());
   ro.observe(el);
@@ -1029,13 +1091,13 @@ onMounted(() => {
   }
 });
 
-watch([chartMode, trendSummary], renderWeekChart, { deep: true });
-watch(cumulativeSeries, renderCumChart, { deep: true });
-watch([drillType, selectedParent, hierarchyData], renderDonutChart, { deep: true });
-watch([subRankType, flatSubCategories], renderSubBarChart, { deep: true });
-watch(weekdayExpenses, renderWeekdayChart, { deep: true });
+watch([chartMode, trendSummary, () => ledger.privacyMode], renderWeekChart, { deep: true });
+watch([cumulativeSeries, () => ledger.privacyMode], renderCumChart, { deep: true });
+watch([drillType, selectedParent, hierarchyData, () => ledger.privacyMode], renderDonutChart, { deep: true });
+watch([subRankType, flatSubCategories, () => ledger.privacyMode], renderSubBarChart, { deep: true });
+watch([weekdayExpenses, () => ledger.privacyMode], renderWeekdayChart, { deep: true });
 watch(
-  [tagStatType, tagStats],
+  [tagStatType, tagStats, () => ledger.privacyMode],
   async () => {
     await nextTick();
     tagChart?.resize();
@@ -1226,9 +1288,9 @@ onUnmounted(() => {
             <span class="save-pill tnum">结余率 {{ scopedSavingsRate }}%</span>
           </div>
           <div class="stat-hero__val tnum">
-            <span class="sym">{{ netBalance < 0 ? "-¥" : "¥" }}</span>
+            <span class="sym">{{ netBalance < 0 && !ledger.privacyMode ? "-" : "" }}{{ baseSymbol }}</span>
             <span class="int">{{ splitAmount(netBalance).int }}</span>
-            <span class="dec">.{{ splitAmount(netBalance).dec }}</span>
+            <span v-if="splitAmount(netBalance).dec" class="dec">.{{ splitAmount(netBalance).dec }}</span>
           </div>
         </div>
 
@@ -1252,7 +1314,23 @@ onUnmounted(() => {
           </dt>
           <dd class="ht-kpi-val ht-kpi-val--income tnum">{{ formatMoney(income) }}</dd>
           <dd class="ht-kpi-sub tnum">
-            {{ ledger.getCategoryHierarchy(1, selectedStatBooks, activeDatePrefix).length }} 个一级收入类
+            <span
+              v-if="periodComparisons.incomeMom?.hasBaseline && periodComparisons.incomeMom.percent !== null"
+              class="cmp-chip"
+              :class="periodComparisons.incomeMom.percent >= 0 ? 'cmp-chip--good' : 'cmp-chip--warn'"
+            >
+              {{ periodComparisons.momLabel }} {{ periodComparisons.incomeMom.percent >= 0 ? "+" : "" }}{{ periodComparisons.incomeMom.percent }}%
+            </span>
+            <span
+              v-if="periodComparisons.incomeYoy?.hasBaseline && periodComparisons.incomeYoy.percent !== null"
+              class="cmp-chip"
+              :class="periodComparisons.incomeYoy.percent >= 0 ? 'cmp-chip--good' : 'cmp-chip--warn'"
+            >
+              {{ periodComparisons.yoyLabel }} {{ periodComparisons.incomeYoy.percent >= 0 ? "+" : "" }}{{ periodComparisons.incomeYoy.percent }}%
+            </span>
+            <span v-if="!periodComparisons.incomeMom?.hasBaseline && !periodComparisons.incomeYoy?.hasBaseline">
+              {{ ledger.getCategoryHierarchy(1, selectedStatBooks, activeDatePrefix).length }} 个一级收入类
+            </span>
           </dd>
         </div>
 
@@ -1263,8 +1341,24 @@ onUnmounted(() => {
           </dt>
           <dd class="ht-kpi-val ht-kpi-val--expense tnum">{{ formatMoney(expense) }}</dd>
           <dd class="ht-kpi-sub tnum">
-            {{ hierarchyData.length }} 个一级类 /
-            {{ hierarchyData.reduce((s, c) => s + c.subCategories.length, 0) }} 个二级类
+            <span
+              v-if="periodComparisons.expenseMom?.hasBaseline && periodComparisons.expenseMom.percent !== null"
+              class="cmp-chip"
+              :class="periodComparisons.expenseMom.percent <= 0 ? 'cmp-chip--good' : 'cmp-chip--warn'"
+            >
+              {{ periodComparisons.momLabel }} {{ periodComparisons.expenseMom.percent >= 0 ? "+" : "" }}{{ periodComparisons.expenseMom.percent }}%
+            </span>
+            <span
+              v-if="periodComparisons.expenseYoy?.hasBaseline && periodComparisons.expenseYoy.percent !== null"
+              class="cmp-chip"
+              :class="periodComparisons.expenseYoy.percent <= 0 ? 'cmp-chip--good' : 'cmp-chip--warn'"
+            >
+              {{ periodComparisons.yoyLabel }} {{ periodComparisons.expenseYoy.percent >= 0 ? "+" : "" }}{{ periodComparisons.expenseYoy.percent }}%
+            </span>
+            <span v-if="!periodComparisons.expenseMom?.hasBaseline && !periodComparisons.expenseYoy?.hasBaseline">
+              {{ hierarchyData.length }} 个一级类 /
+              {{ hierarchyData.reduce((s, c) => s + c.subCategories.length, 0) }} 个二级类
+            </span>
           </dd>
         </div>
 
@@ -1295,6 +1389,9 @@ onUnmounted(() => {
         </div>
       </div>
     </WalletPanel>
+
+    <!-- 净资产与资产负债历史走势 -->
+    <NetWorthChartPanel :stat-year="statYear" />
 
     <!-- 日视图专属：当日账单明细 -->
     <WalletPanel
@@ -1327,7 +1424,7 @@ onUnmounted(() => {
               'amt-rp': tx.type === 3,
             }"
           >
-            {{ tx.type === 1 ? "+" : tx.type === 0 ? "-" : "" }}{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}
+            {{ tx.type === 1 ? "+" : tx.type === 0 ? "-" : "" }}{{ ledger.formatCurrency(recordDisplayAmount(tx).amount, recordDisplayAmount(tx).currency) }}
           </strong>
         </li>
       </ul>
@@ -1494,7 +1591,7 @@ onUnmounted(() => {
     <!-- Row 5: 跨账本通用标签统计 -->
     <WalletPanel
       title="标签统计分析"
-      :subtitle="`${periodLabel} · 关联 ${tagStats.length} 个通用标签，累计 ${formatMoney(tagTotalAmount)}`"
+      :subtitle="`${periodLabel} · ${tagStats.length} 个通用标签，带标签交易去重后累计 ${formatMoney(tagTotalAmount)}（多标签分别计入）`"
     >
       <template #actions>
         <div class="drill-actions">
@@ -2342,6 +2439,26 @@ onUnmounted(() => {
   .stat-grid-2,
   .tag-stat-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cmp-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: var(--ht-radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+
+  &--good {
+    background: var(--ht-money-income-bg);
+    color: var(--ht-money-income-ink);
+  }
+
+  &--warn {
+    background: var(--ht-money-expense-bg);
+    color: var(--ht-money-expense);
   }
 }
 

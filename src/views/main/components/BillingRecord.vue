@@ -13,7 +13,13 @@
       </defs>
     </svg>
     <div class="record-head">
-      <h2>近期账单 <router-link class="all-records" to="/records">全量流水</router-link></h2>
+      <h2>
+        近期账单
+        <router-link class="all-records" to="/records">全量流水</router-link>
+        <router-link class="all-records" :class="{ 'all-records--reimb': ledger.pendingReimbursements.length > 0 }" to="/records?view=reimburse">
+          报销<span v-if="ledger.pendingReimbursements.length" class="tnum">({{ ledger.pendingReimbursements.length }})</span>
+        </router-link>
+      </h2>
       <div class="mini-filter" role="group" aria-label="筛选账单类型">
         <button
           v-for="tab in filterTabs"
@@ -70,8 +76,39 @@
 
             <div class="tx-info">
               <div class="tx-name-row">
-                <span class="tx-name">{{ tx.name }}</span>
+                <span class="tx-name" :title="tx.name">{{ tx.name }}</span>
+              </div>
+              <div
+                v-if="tx.subCategory || (tx.type === 0 && (tx.reimbursable || ledger.getRefundedAmount(tx) > 0)) || (tx.type === 1 && (tx.reimbursementOf || tx.refundOf)) || tx.excludeFromReports || tx.tags?.length"
+                class="tx-meta-badges"
+              >
                 <span v-if="tx.subCategory" class="tx-sub-tag">{{ tx.category }} · {{ tx.subCategory }}</span>
+                <span
+                  v-if="tx.type === 0 && tx.reimbursable"
+                  class="tx-status-badge"
+                  :class="`tx-status-badge--${ledger.getReimbursementStatus(tx)}`"
+                >
+                  {{
+                    ledger.getReimbursementStatus(tx) === "completed"
+                      ? "已报销"
+                      : ledger.getReimbursementStatus(tx) === "partial"
+                        ? "部分报销"
+                        : "待报销"
+                  }}
+                </span>
+                <span
+                  v-if="tx.type === 0 && ledger.getRefundedAmount(tx) > 0"
+                  class="tx-status-badge tx-status-badge--refund"
+                >
+                  {{
+                    ledger.getRefundedAmount(tx) + 0.005 >= tx.amount
+                      ? "已全额退款"
+                      : `已退 ${ledger.formatCurrency(ledger.getRefundedAmount(tx), tx.currency || "CNY")}`
+                  }}
+                </span>
+                <span v-if="tx.type === 1 && tx.reimbursementOf" class="tx-status-badge tx-status-badge--income-link">报销入账</span>
+                <span v-if="tx.type === 1 && tx.refundOf" class="tx-status-badge tx-status-badge--income-link">退款入账</span>
+                <span v-if="tx.excludeFromReports" class="tx-status-badge tx-status-badge--muted">不计收支</span>
                 <span v-for="tName in (tx.tags || []).slice(0, 2)" :key="tName" class="tx-tag-chip">
                   #{{ tName }}
                 </span>
@@ -81,7 +118,7 @@
 
             <div class="tx-amount-col">
               <div class="tx-amount tnum" :class="amountToneClass(tx.type)">
-                {{ amountPrefix(tx.type) }}{{ ledger.formatCurrency(tx.amount, tx.currency || "CNY") }}
+                {{ amountPrefix(tx.type) }}{{ ledger.formatCurrency(displayAmount(tx).amount, displayAmount(tx).currency) }}
               </div>
               <div
                 v-if="tx.transferExchange"
@@ -95,8 +132,24 @@
               >
                 原币 {{ tx.originalAmount.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) }} {{ tx.originalCurrency }}
               </div>
+              <div
+                v-if="(tx.type === 0 || tx.type === 1) && tx.currency && tx.currency !== ledger.baseCurrency"
+                class="tx-origin-currency tnum"
+              >
+                <template v-if="ledger.hasMissingRate(tx)">折合汇率缺失</template>
+                <template v-else>折合 {{ ledger.formatCurrency(ledger.reportAmount(tx), ledger.baseCurrency) }}</template>
+              </div>
             </div>
             <div class="tx-actions">
+              <button
+                v-if="tx.type === 0 && !tx.balanceAdjustment"
+                type="button"
+                class="tx-action-refund"
+                :aria-label="`退款 ${tx.name}`"
+                @click="refunding = tx"
+              >
+                退款
+              </button>
               <button type="button" :aria-label="`编辑 ${tx.name}`" @click="ledger.openTransactionEdit(tx)">编辑</button>
               <button type="button" :aria-label="`删除 ${tx.name}`" @click="requestDelete(tx)">删除</button>
             </div>
@@ -111,10 +164,11 @@
         立即记一笔
       </button>
     </div>
+    <RefundDialog :transaction="refunding" @dismiss="refunding = null" />
     <WalletDialog v-if="deleting" title="删除流水" @dismiss="deleting = null">
       <div class="wallet-fields">
         <p class="wallet-dialog-note">删除「{{ deleting.name }}」并撤回此笔流水的账户余额变动？</p>
-        <p v-if="!deleting.balanceEffects" class="wallet-dialog-note">旧流水的余额变动按当前汇率和原币金额计算。</p>
+        <p v-if="!deleting.balanceEffects" class="wallet-dialog-note">旧流水未参与账户余额计算，删除不会改动余额。</p>
         <p v-if="deleteError" class="wallet-dialog-error" role="alert">{{ deleteError }}</p>
         <div class="wallet-dialog-actions">
           <button class="ht-btn" type="button" @click="deleting = null">取消</button>
@@ -129,11 +183,13 @@
 import { computed, ref } from "vue";
 import { Close } from "@icon-park/vue-next";
 import WalletDialog from "@/components/wallet/WalletDialog.vue";
+import RefundDialog from "@/components/wallet/RefundDialog.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { useLedgerStore, type LedgerTransaction, type RecordType } from "@/store/ledger";
 
 const ledger = useLedgerStore();
 const deleting = ref<LedgerTransaction | null>(null);
+const refunding = ref<LedgerTransaction | null>(null);
 const deleteError = ref("");
 
 function requestDelete(tx: LedgerTransaction) {
@@ -174,7 +230,9 @@ function formatCompact(val: number) {
 const filteredTransactions = computed(() => {
   const q = ledger.searchQuery.trim().toLowerCase();
   const periodPrefix = ledger.activePeriodPrefix;
-  return ledger.currentBookTransactions.filter((tx) => {
+  return ledger.transactions.filter((tx) => {
+    if (tx.balanceAdjustment === "balance-only") return false;
+    if ((tx.book || "默认账本") !== ledger.currentBook) return false;
     if (ledger.selectedDate) {
       if (tx.date !== ledger.selectedDate) return false;
     } else if (periodPrefix && !tx.date.startsWith(periodPrefix)) {
@@ -207,8 +265,8 @@ const groupedRecords = computed(() => {
       map.set(tx.date, bucket);
     }
     bucket.items.push(tx);
-    if (tx.type === 1) bucket.income += ledger.reportAmount(tx);
-    if (tx.type === 0) bucket.expense += ledger.reportAmount(tx);
+    if (tx.type === 1 && !tx.excludeFromReports) bucket.income += ledger.reportAmount(tx);
+    if (tx.type === 0 && !tx.excludeFromReports) bucket.expense += ledger.reportAmount(tx);
   }
   return Array.from(map.values()).sort((a, b) => (a.date < b.date ? 1 : -1));
 });
@@ -239,6 +297,13 @@ function amountPrefix(type: RecordType) {
   if (type === 0) return "-";
   if (type === 1) return "+";
   return "";
+}
+
+function displayAmount(tx: LedgerTransaction) {
+  if ((tx.type === 2 || tx.type === 3) && tx.originalAmount != null && tx.originalCurrency) {
+    return { amount: tx.originalAmount, currency: tx.originalCurrency };
+  }
+  return { amount: tx.amount, currency: tx.currency || "CNY" };
 }
 </script>
 
@@ -459,6 +524,7 @@ function amountPrefix(type: RecordType) {
 
 .tx-info {
   min-width: 0;
+  overflow: hidden;
 }
 
 .tx-name-row {
@@ -466,6 +532,14 @@ function amountPrefix(type: RecordType) {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.tx-meta-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
 }
 
 .tx-name {
@@ -573,5 +647,50 @@ function amountPrefix(type: RecordType) {
   &:hover {
     background: var(--ht-accent-hover);
   }
+}
+
+.all-records--reimb {
+  color: var(--ht-accent);
+  font-weight: 600;
+}
+
+.tx-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--ht-radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &--pending {
+    background: var(--ht-accent-soft);
+    color: var(--ht-accent);
+  }
+
+  &--partial {
+    background: var(--ht-money-repay-bg);
+    color: #216dc0;
+  }
+
+  &--completed,
+  &--income-link {
+    background: var(--ht-money-income-bg);
+    color: var(--ht-money-income-ink);
+  }
+
+  &--refund {
+    background: var(--ht-money-transfer-bg);
+    color: var(--ht-money-transfer);
+  }
+
+  &--muted {
+    background: var(--ht-surface-subtle);
+    color: var(--ht-ink-muted);
+  }
+}
+
+.tx-action-refund {
+  color: var(--ht-money-income-ink) !important;
 }
 </style>

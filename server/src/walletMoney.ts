@@ -15,8 +15,13 @@ const currencyUnits = new Map<string, number>()
 export function currencyUnitCents(currency: string) {
   const cached = currencyUnits.get(currency)
   if (cached !== undefined) return cached
-  const { maximumFractionDigits } = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions()
-  const unit = 10 ** Math.max(0, 2 - (maximumFractionDigits ?? 2))
+  let unit = 1
+  try {
+    const { maximumFractionDigits } = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions()
+    unit = 10 ** Math.max(0, 2 - (maximumFractionDigits ?? 2))
+  } catch {
+    unit = 1
+  }
   currencyUnits.set(currency, unit)
   return unit
 }

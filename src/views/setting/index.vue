@@ -18,6 +18,8 @@ import {
   Remind,
 } from "@icon-park/vue-next";
 import WalletBackup from "@/views/setting/WalletBackup.vue";
+import WalletTemplates from "@/views/setting/WalletTemplates.vue";
+import WalletDateField from "@/components/wallet/WalletDateField.vue";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
@@ -37,19 +39,23 @@ import {
   type BookMeta,
   type CategoryMeta,
   type CurrencyCode,
+  type DebtAccount,
   type LedgerTag,
+  type PayableAccountType,
+  type ReceivableAccountType,
   type SubCategoryMeta,
 } from "@/store/ledger";
 
 const ledger = useLedgerStore();
 const route = useRoute();
 
-type SettingTab = "general" | "books" | "categories" | "accounts" | "tags" | "rates";
+type SettingTab = "general" | "books" | "categories" | "accounts" | "templates" | "tags" | "rates";
 const settingTabs: { key: SettingTab; label: string }[] = [
   { key: "general", label: "基础偏好" },
   { key: "books", label: "账本管理" },
   { key: "categories", label: "分类管理" },
   { key: "accounts", label: "账户设置" },
+  { key: "templates", label: "快捷模板" },
   { key: "tags", label: "标签管理" },
   { key: "rates", label: "汇率管理" },
 ];
@@ -445,13 +451,13 @@ function submitCategoryModal() {
 function handleDeleteParent(name: string) {
   const ok = ledger.deleteCategory(selectedCategoryBook.value, categoryType.value, name);
   if (!ok) {
-    categoryNotice.value = "至少保留一个一级分类";
+    categoryNotice.value = "至少保留一个一级分类；若该分类仍有流水，请先迁移流水后再删除。";
     return;
   }
   if (selectedParentName.value === name) {
     selectedParentName.value = bookCategories.value[0]?.name || "";
   }
-  categoryNotice.value = `已删除一级分类「${name}」`;
+  categoryNotice.value = `已删除一级分类「${name}」（关联预算已同步移除）`;
 }
 
 function handleDeleteSub(subName: string) {
@@ -463,7 +469,7 @@ function handleDeleteSub(subName: string) {
     subName
   );
   if (!ok) {
-    categoryNotice.value = "每个一级分类下至少保留一个二级分类";
+    categoryNotice.value = "每个一级分类下至少保留一个二级分类；若该二级分类仍有流水，请先迁移流水后再删除。";
     return;
   }
   categoryNotice.value = `已删除二级分类「${subName}」`;
@@ -494,16 +500,26 @@ const openAccCurrencyId = ref<string | null>(null);
 const accRowRefs = new Map<string, HTMLElement>();
 const accountNotice = ref("");
 const editingAccount = ref<{ id: string; group: "asset" | "debt" } | null>(null);
+const receivableTypeOptions: readonly ReceivableAccountType[] = ["借出", "押金", "代垫", "应收款"];
+const payableTypeOptions: readonly PayableAccountType[] = ["借入", "应付款"];
 const accountForm = reactive({
   category: "资金账户" as AccountCategory,
-  type: "储蓄卡" as AssetAccount["type"],
+  type: "储蓄卡" as AssetAccount["type"] | DebtAccount["type"],
+  counterpartySide: "receivable" as "receivable" | "payable",
   name: "",
   remark: "",
   currency: "CNY" as CurrencyCode,
   path: "#icon-zhaoshangyinhang",
   balanceText: "",
   repayDay: "",
+  creditLimitText: "",
+  dueDate: "",
 });
+
+function accountBaseBalance(balance: number, currency: CurrencyCode) {
+  const converted = ledger.convertAmount(balance, currency, ledger.baseCurrency);
+  return Number.isFinite(converted) ? converted : 0;
+}
 
 const allManageAccounts = computed(() => [
   ...ledger.accounts.map((acc) => ({
@@ -516,21 +532,25 @@ const allManageAccounts = computed(() => [
     path: acc.path,
     currency: acc.currency,
     balance: acc.balance,
-    repayDay: undefined,
-    baseBalance: ledger.convertAmount(acc.balance, acc.currency, ledger.baseCurrency),
+    repayDay: undefined as number | undefined,
+    creditLimit: undefined as number | undefined,
+    dueDate: acc.dueDate,
+    baseBalance: accountBaseBalance(acc.balance, acc.currency),
   })),
   ...ledger.debtAccounts.map((debt) => ({
     id: debt.id,
     group: "debt" as const,
-    category: "信用账户" as AccountCategory,
-    typeLabel: "信用负债",
+    category: debt.category as AccountCategory,
+    typeLabel: debt.type || (debt.category === "信用账户" ? "信用负债" : "借入"),
     name: debt.name,
     remark: debt.remark,
     path: debt.path,
     currency: debt.currency,
     balance: debt.balance,
     repayDay: debt.repayDay,
-    baseBalance: ledger.convertAmount(debt.balance, debt.currency, ledger.baseCurrency),
+    creditLimit: debt.creditLimit,
+    dueDate: debt.dueDate,
+    baseBalance: accountBaseBalance(debt.balance, debt.currency),
   })),
 ]);
 
@@ -576,6 +596,7 @@ const defaultIconByCategory: Record<AccountCategory, string> = {
   信用账户: "#acc-creditcard",
   充值账户: "#acc-metrocard",
   理财账户: "#acc-stock",
+  应收应付: "#acc-person",
 };
 
 const filteredAccountIconGroups = computed(() =>
@@ -591,8 +612,25 @@ const selectedAccountIconLabel = computed(
 function selectModalAccountCategory(cat: AccountCategory) {
   const prevDefault = defaultIconByCategory[accountForm.category];
   accountForm.category = cat;
+  if (cat === "应收应付") {
+    accountForm.counterpartySide = editingAccount.value?.group === "debt" ? "payable" : "receivable";
+    accountForm.type = accountForm.counterpartySide === "payable" ? "借入" : "借出";
+    accountModal.iconGroup = "应收应付往来";
+  } else if (cat === "资金账户") {
+    accountForm.type = "储蓄卡";
+  }
   if (!editingAccount.value && (accountForm.path === prevDefault || !accountForm.path)) {
     accountForm.path = defaultIconByCategory[cat];
+  }
+}
+
+function selectCounterpartyType(side: "receivable" | "payable", type: ReceivableAccountType | PayableAccountType) {
+  accountForm.counterpartySide = side;
+  accountForm.type = type;
+  if (!editingAccount.value) {
+    if (type === "押金") accountForm.path = "#acc-deposit-shield";
+    else if (type === "代垫") accountForm.path = "#acc-reimburse";
+    else accountForm.path = "#acc-person";
   }
 }
 
@@ -616,34 +654,43 @@ function startCreateAccount() {
   editingAccount.value = null;
   accountForm.category = "资金账户";
   accountForm.type = "储蓄卡";
+  accountForm.counterpartySide = "receivable";
   accountForm.name = "";
   accountForm.remark = "";
   accountForm.currency = ledger.baseCurrency;
   accountForm.path = "#icon-zhaoshangyinhang";
   accountForm.balanceText = "";
   accountForm.repayDay = "";
+  accountForm.creditLimitText = "";
+  accountForm.dueDate = "";
 }
 
 function startEditAccount(item: (typeof allManageAccounts.value)[number]) {
   editingAccount.value = { id: item.id, group: item.group };
   accountForm.category = item.category;
-  accountForm.type =
-    item.typeLabel === "电子钱包" || item.typeLabel === "储蓄卡" ? item.typeLabel : "储蓄卡";
+  accountForm.counterpartySide = item.group === "debt" ? "payable" : "receivable";
+  if (item.category === "资金账户") {
+    accountForm.type = item.typeLabel === "电子钱包" ? "电子钱包" : "储蓄卡";
+  } else {
+    accountForm.type = item.typeLabel as AssetAccount["type"] | DebtAccount["type"];
+  }
   accountForm.name = item.name;
   accountForm.remark = item.remark;
   accountForm.currency = item.currency;
   accountForm.path = item.path;
   accountForm.repayDay = item.repayDay ? String(item.repayDay) : "";
+  accountForm.creditLimitText = item.creditLimit ? String(item.creditLimit) : "";
+  accountForm.dueDate = item.dueDate || "";
   accountNotice.value = "";
   accountModal.error = "";
-  accountModal.iconGroup = "全部";
+  accountModal.iconGroup = item.category === "应收应付" ? "应收应付往来" : "全部";
   accountModal.open = true;
 }
 
 function submitAccountForm() {
   const cleanName = accountForm.name.trim();
   if (!cleanName) {
-    accountModal.error = "请输入账户名称";
+    accountModal.error = accountForm.category === "应收应付" ? "请输入往来主体名称（如张三、XX租赁）" : "请输入账户名称";
     return;
   }
 
@@ -654,22 +701,37 @@ function submitAccountForm() {
     return;
   }
 
+  let creditLimit: number | undefined;
+  if (accountForm.category === "信用账户" && accountForm.creditLimitText.trim() !== "") {
+    const val = Number(accountForm.creditLimitText);
+    if (!Number.isFinite(val) || val < 0 || val > 1e12) {
+      accountModal.error = "请输入有效的授信额度（留空或填 0 表示不限制）。";
+      return;
+    }
+    creditLimit = val;
+  } else if (accountForm.category === "信用账户") {
+    creditLimit = 0;
+  }
+
   if (editingAccount.value) {
-    const assetCategory =
-      accountForm.category === "信用账户" ? undefined : accountForm.category;
+    const isAsset = editingAccount.value.group === "asset";
+    const resolvedType = isAsset
+      ? accountForm.category === "资金账户" || accountForm.category === "应收应付"
+        ? accountForm.type
+        : (accountForm.category as AssetAccount["type"])
+      : accountForm.category === "应收应付"
+        ? accountForm.type
+        : undefined;
     const ok = ledger.updateAccountMeta(editingAccount.value.group, editingAccount.value.id, {
       name: cleanName,
       remark: accountForm.remark,
       currency: accountForm.currency,
       path: accountForm.path,
-      category: editingAccount.value.group === "asset" ? assetCategory : undefined,
+      category: isAsset && accountForm.category !== "信用账户" ? accountForm.category : undefined,
       repayDay,
-      type:
-        editingAccount.value.group === "asset"
-          ? accountForm.category === "资金账户"
-            ? accountForm.type
-            : (accountForm.category as AssetAccount["type"])
-          : undefined,
+      creditLimit,
+      dueDate: accountForm.category === "应收应付" ? accountForm.dueDate : undefined,
+      type: resolvedType,
     });
     if (!ok) {
       accountModal.error = ledger.getAccountCurrencyChangeError(editingAccount.value.id, accountForm.currency) || "已存在同名账户。";
@@ -679,20 +741,25 @@ function submitAccountForm() {
     closeAccountModal();
   } else {
     const initialBal = Number.parseFloat(accountForm.balanceText || "0");
-    const targetGroup = accountForm.category === "信用账户" ? "debt" : "asset";
+    const targetGroup: "asset" | "debt" =
+      accountForm.category === "信用账户" || (accountForm.category === "应收应付" && accountForm.counterpartySide === "payable")
+        ? "debt"
+        : "asset";
     const ok = ledger.createAccount({
       group: targetGroup,
       category: accountForm.category,
-      type: accountForm.category === "资金账户" ? accountForm.type : undefined,
+      type: accountForm.category === "资金账户" || accountForm.category === "应收应付" ? accountForm.type : undefined,
       name: cleanName,
       remark: accountForm.remark,
       currency: accountForm.currency,
       path: accountForm.path,
       balance: Number.isFinite(initialBal) ? initialBal : 0,
       repayDay,
+      creditLimit,
+      dueDate: accountForm.category === "应收应付" && accountForm.dueDate ? accountForm.dueDate : undefined,
     });
     if (!ok) {
-      accountModal.error = "同组内已存在同名账户或名称无效";
+      accountModal.error = "已存在同名账户或名称无效";
       return;
     }
     accountNotice.value = `已新增${accountForm.category}「${cleanName}（${accountForm.currency}）」`;
@@ -805,6 +872,25 @@ function saveRate(code: CurrencyCode) {
   if (ok) {
     rateNotice.value = `已校准 1 ${code} = ${parsed} CNY`;
   }
+}
+
+const newRateCode = ref("");
+const newRateValue = ref("");
+function addRate() {
+  const code = newRateCode.value.trim().toUpperCase();
+  const value = Number(newRateValue.value);
+  if (!/^[A-Z]{3}$/.test(code) || code === "CNY" ||
+    !Number.isFinite(value) || value <= 0 || value > 1e6) {
+    rateNotice.value = "请输入 3 位大写币种代码和大于 0 的汇率。";
+    return;
+  }
+  if (!ledger.updateExchangeRate(code, value)) {
+    rateNotice.value = "该币种或汇率无效。";
+    return;
+  }
+  rateNotice.value = `已添加/校准 1 ${code} = ${value} CNY`;
+  newRateCode.value = "";
+  newRateValue.value = "";
 }
 
 function handleResetRates() {
@@ -1657,17 +1743,17 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- 4. 账户设置（四类账户管理，支持卡片弹窗新增与编辑） -->
+    <!-- 4. 账户设置（五大类账户管理，支持信用额度与应收应付主体） -->
     <div v-else-if="activeTab === 'accounts'" class="cat-section">
       <WalletPanel
         title="账户与资产类型管理"
-        :subtitle="`共 ${allManageAccounts.length} 个账户 · 支持资金 / 信用 / 充值 / 理财与主流图标配置`"
+        :subtitle="`共 ${allManageAccounts.length} 个账户 · 支持资金 / 信用 / 充值 / 理财 / 应收应付`"
       >
         <template #actions>
           <div class="acc-head-actions">
             <div class="ht-seg" role="group" aria-label="筛选账户分类">
               <button
-                v-for="filter in (['全部', '资金账户', '信用账户', '充值账户', '理财账户'] as const)"
+                v-for="filter in (['全部', '资金账户', '信用账户', '充值账户', '理财账户', '应收应付'] as const)"
                 :key="filter"
                 type="button"
                 :class="{ 'is-active': accountFilter === filter }"
@@ -1688,29 +1774,36 @@ onUnmounted(() => {
         <ul class="ht-list">
           <li v-for="acc in visibleManageAccounts" :key="acc.id" class="book-row">
             <div class="book-row__main">
-              <span class="ht-icon-box" :class="acc.category === '信用账户' ? 'ht-icon-box--expense' : ''">
+              <span class="ht-icon-box" :class="acc.group === 'debt' ? 'ht-icon-box--expense' : acc.category === '应收应付' ? 'ht-icon-box--income' : ''">
                 <AccountIcon class="acc-svg" :icon="acc.path" />
               </span>
               <div class="book-row__info">
                 <div class="book-row__title-line">
                   <strong>{{ acc.name }}</strong>
                   <span class="mini-pill">{{ acc.category }}</span>
+                  <span v-if="acc.category === '应收应付'" class="mini-pill">
+                    {{ acc.group === "debt" ? "应付" : "应收" }} · {{ acc.typeLabel }}
+                  </span>
+                  <span v-if="acc.creditLimit && acc.creditLimit > 0" class="mini-pill tnum">
+                    授信 {{ ledger.formatCurrency(acc.creditLimit, acc.currency) }}
+                  </span>
                 </div>
                 <p class="book-row__desc">
                   {{ acc.remark }} · 当前余额
                   <span
                     class="tnum acc-bal-inline"
                     :class="{
-                      'is-cash': acc.category === '资金账户' || (acc.category === '信用账户' && acc.balance < 0),
-                      'is-credit': acc.category === '信用账户' && acc.balance >= 0,
+                      'is-cash': (acc.group === 'asset' && (acc.category === '资金账户' || acc.category === '应收应付')) || (acc.group === 'debt' && acc.balance < 0),
+                      'is-credit': acc.group === 'debt' && acc.balance >= 0,
                     }"
                   >
-                    {{ ledger.formatCurrency(acc.category === "信用账户" ? 0 - acc.balance : acc.balance, acc.currency) }}
+                    {{ ledger.formatCurrency(acc.group === "debt" ? 0 - acc.balance : acc.balance, acc.currency) }}
                   </span>
                   <span v-if="acc.currency !== ledger.baseCurrency" class="tnum">
-                    （≈ {{ ledger.formatCurrency(acc.category === "信用账户" ? 0 - acc.baseBalance : acc.baseBalance, ledger.baseCurrency) }}）
+                    （≈ {{ ledger.formatCurrency(acc.group === "debt" ? 0 - acc.baseBalance : acc.baseBalance, ledger.baseCurrency) }}）
                   </span>
                   <span v-if="acc.category === '信用账户' && acc.balance < 0"> · 溢缴款</span>
+                  <span v-if="acc.dueDate" class="tnum"> · 预计归还 {{ acc.dueDate }}</span>
                 </p>
               </div>
             </div>
@@ -1783,6 +1876,11 @@ onUnmounted(() => {
           </li>
         </ul>
       </WalletPanel>
+    </div>
+
+    <!-- 4.5 快捷模板管理 -->
+    <div v-else-if="activeTab === 'templates'" class="cat-section">
+      <WalletTemplates />
     </div>
 
     <!-- 5. 标签管理（所有账本通用标签） -->
@@ -1974,6 +2072,34 @@ onUnmounted(() => {
             </div>
           </li>
         </ul>
+
+        <div class="rate-add-row">
+          <span class="field-label">新增 / 校准其他币种</span>
+          <span class="rate-eq tnum">1</span>
+          <input
+            v-model="newRateCode"
+            type="text"
+            maxlength="3"
+            class="ht-input rate-code-input tnum"
+            placeholder="USD"
+            aria-label="新增币种代码"
+            @keydown.enter.prevent="addRate"
+          />
+          <span class="rate-eq tnum">=</span>
+          <input
+            v-model="newRateValue"
+            type="number"
+            step="any"
+            min="0"
+            class="ht-input ht-input--rate tnum"
+            placeholder="兑 CNY 汇率"
+            aria-label="新增币种兑人民币汇率"
+            @keydown.enter.prevent="addRate"
+          />
+          <span class="rate-unit tnum">CNY</span>
+          <button type="button" class="ghost-btn ghost-btn--xs" @click="addRate">添加</button>
+        </div>
+        <p class="preview-note">可输入任意 3 位大写币种代码（如 USD、GBP），添加后即可在账户与记账中使用。</p>
       </WalletPanel>
 
       <!-- 右侧：实时换算器与账本币种速览 -->
@@ -2078,7 +2204,7 @@ onUnmounted(() => {
           </div>
         </WalletPanel>
 
-        <WalletPanel title="账本币种映射" :subtitle="`默认显示货币：${ledger.baseCurrency}`">
+        <WalletPanel title="账本币种映射" :subtitle="`仅作展示与筛选；记账以账户主货币为准，统计统一折算 ${ledger.baseCurrency}`">
           <ul class="ht-list">
             <li v-for="book in ledger.bookList" :key="book.id" class="ht-row preview-status-row">
               <span>{{ book.name }}</span>
@@ -2242,11 +2368,11 @@ onUnmounted(() => {
 
             <form class="cat-modal-form" @submit.prevent="submitAccountForm">
               <div class="acc-modal-scroll-body">
-                <div v-if="!editingAccount || accountForm.category !== '信用账户'" class="field-group">
+                <div v-if="!editingAccount || editingAccount.group === 'asset'" class="field-group">
                   <span class="field-label">账户分类</span>
                   <div class="ht-seg" role="tablist" aria-label="选择账户分类">
                     <button
-                      v-for="cat in (['资金账户', '信用账户', '充值账户', '理财账户'] as const)"
+                      v-for="cat in (['资金账户', '信用账户', '充值账户', '理财账户', '应收应付'] as const)"
                       :key="cat"
                       type="button"
                       role="tab"
@@ -2281,18 +2407,48 @@ onUnmounted(() => {
                   </div>
                 </div>
 
+                <div v-if="accountForm.category === '应收应付'" class="field-group">
+                  <span class="field-label">往来类型（主体为人或机构，如张三借出、XX租赁押金）</span>
+                  <div class="counterparty-type-grid">
+                    <button
+                      v-for="t in receivableTypeOptions"
+                      :key="t"
+                      type="button"
+                      class="cp-type-btn cp-type-btn--recv"
+                      :disabled="Boolean(editingAccount && editingAccount.group === 'debt')"
+                      :class="{ 'is-active': accountForm.counterpartySide === 'receivable' && accountForm.type === t }"
+                      @click="selectCounterpartyType('receivable', t)"
+                    >
+                      <span>{{ t }}</span>
+                      <small>应收 · 别人欠我</small>
+                    </button>
+                    <button
+                      v-for="t in payableTypeOptions"
+                      :key="t"
+                      type="button"
+                      class="cp-type-btn cp-type-btn--pay"
+                      :disabled="Boolean(editingAccount && editingAccount.group === 'asset')"
+                      :class="{ 'is-active': accountForm.counterpartySide === 'payable' && accountForm.type === t }"
+                      @click="selectCounterpartyType('payable', t)"
+                    >
+                      <span>{{ t }}</span>
+                      <small>应付 · 我欠别人</small>
+                    </button>
+                  </div>
+                </div>
+
                 <div class="cat-modal-name-row">
                   <div class="cat-selected-preview" :title="selectedAccountIconLabel">
                     <AccountIcon class="acc-svg" :icon="accountForm.path" />
                   </div>
                   <label class="field-group cat-modal-name-field">
-                    <span class="field-label">账户名称</span>
+                    <span class="field-label">{{ accountForm.category === "应收应付" ? "往来主体名称" : "账户名称" }}</span>
                     <input
                       v-model="accountForm.name"
                       type="text"
                       class="ht-input"
-                      maxlength="16"
-                      placeholder="例如：支付宝、中信证券、上海交通卡、招商储蓄卡"
+                      maxlength="24"
+                      :placeholder="accountForm.category === '应收应付' ? '例如：张三、自如租赁、公司差旅、李四' : '例如：支付宝、中信证券、上海交通卡、招商储蓄卡'"
                       autofocus
                     />
                   </label>
@@ -2414,9 +2570,21 @@ onUnmounted(() => {
                     </Transition>
                   </div>
 
+                  <p v-if="editingAccount" class="preview-note">
+                    修改主货币不会换算当前余额；已有流水、周期规则、账单或分期的账户不允许更换币种。
+                  </p>
+
                   <label v-if="!editingAccount" class="field-group">
                     <span class="field-label">
-                      {{ accountForm.category !== "信用账户" ? `初始余额（${accountForm.currency}）` : `当前待还欠款（${accountForm.currency}）` }}
+                      {{
+                        accountForm.category === "信用账户"
+                          ? `当前待还欠款（${accountForm.currency}）`
+                          : accountForm.category === "应收应付"
+                            ? accountForm.counterpartySide === "payable"
+                              ? `当前应付金额（${accountForm.currency}）`
+                              : `当前应收金额（${accountForm.currency}）`
+                            : `初始余额（${accountForm.currency}）`
+                      }}
                     </span>
                     <input
                       v-model="accountForm.balanceText"
@@ -2429,19 +2597,36 @@ onUnmounted(() => {
                   </label>
 
                   <label v-if="accountForm.category === '信用账户'" class="field-group">
+                    <span class="field-label">授信额度（{{ accountForm.currency }}，可选）</span>
+                    <input
+                      v-model="accountForm.creditLimitText"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      inputmode="decimal"
+                      class="ht-input tnum"
+                      placeholder="例如：50000"
+                    />
+                  </label>
+
+                  <label v-if="accountForm.category === '信用账户'" class="field-group">
                     <span class="field-label">每月还款日（可选）</span>
                     <input v-model="accountForm.repayDay" type="number" min="1" max="31" step="1"
                       inputmode="numeric" class="ht-input tnum" placeholder="1–31，短月按月末" />
                   </label>
 
+                  <div v-if="accountForm.category === '应收应付'" class="field-group">
+                    <WalletDateField v-model="accountForm.dueDate" label="预计归还 / 到期日（可选）" />
+                  </div>
+
                   <label class="field-group" :class="{ 'acc-remark-full': !editingAccount }">
-                    <span class="field-label">备注 / 卡号尾号</span>
+                    <span class="field-label">{{ accountForm.category === "应收应付" ? "往来说明" : "备注 / 卡号尾号" }}</span>
                     <input
                       v-model="accountForm.remark"
                       type="text"
                       class="ht-input"
-                      maxlength="30"
-                      placeholder="例如：尾号 8821、定投账户"
+                      maxlength="40"
+                      :placeholder="accountForm.category === '应收应付' ? '例如：租房押金退租可退、朋友周转借款' : '例如：尾号 8821、定投账户'"
                     />
                   </label>
                 </div>
@@ -3535,10 +3720,21 @@ input[type="number"] {
   color: var(--ht-ink-muted);
 }
 
-.rate-row__editor {
+.rate-row__editor,
+.rate-add-row {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+
+.rate-add-row {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.rate-code-input {
+  width: 76px;
+  text-transform: uppercase;
 }
 
 .rate-eq,
@@ -3843,5 +4039,54 @@ input[type="number"] {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.counterparty-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cp-type-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+
+  small {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ht-ink-muted);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  &--recv.is-active {
+    border-color: rgba(108, 223, 183, 0.65);
+    background: var(--ht-money-income-bg);
+    color: var(--ht-money-income-ink);
+
+    small { color: var(--ht-money-income-ink); }
+  }
+
+  &--pay.is-active {
+    border-color: rgba(232, 128, 123, 0.6);
+    background: var(--ht-money-expense-bg);
+    color: var(--ht-money-expense);
+
+    small { color: var(--ht-money-expense); }
+  }
 }
 </style>

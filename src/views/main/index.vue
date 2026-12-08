@@ -14,15 +14,24 @@
       <div class="context-bar__quick" aria-label="快捷模板记账">
         <span class="quick-label">快捷记账</span>
         <button
-          v-for="tpl in quickTemplates.slice(0, 3)"
+          v-for="tpl in ledger.templates.slice(0, 4)"
           :key="tpl.id"
           type="button"
           class="quick-pill"
           @click="quickOpen(tpl)"
         >
           <span>+ {{ tpl.label }}</span>
-          <span class="quick-pill__amt tnum">¥{{ tpl.amount }}</span>
+          <span class="quick-pill__amt tnum">
+            {{ tpl.type === 1 ? "+" : tpl.type === 0 ? "-" : "" }}{{ ledger.formatCurrency(tpl.amount, ledger.getAccountCurrency(tpl.account)) }}
+          </span>
         </button>
+        <router-link
+          v-if="!ledger.templates.length"
+          to="/setting?tab=templates"
+          class="quick-pill quick-pill--empty"
+        >
+          + 配置常用模板
+        </router-link>
       </div>
     </header>
 
@@ -59,20 +68,25 @@ import MonthlyStatisticsView from "@/views/main/components/MonthlyStatistics.vue
 import BillingReminderView from "@/views/main/components/BillingReminder.vue";
 import ExpenseCalendarView from "@/views/main/components/ExpenseCalendar.vue";
 import BillingRecordView from "@/views/main/components/BillingRecord.vue";
-import { quickTemplates, useLedgerStore, type QuickTemplate } from "@/store/ledger";
+import { useLedgerStore, type QuickTemplate } from "@/store/ledger";
 
 const ledger = useLedgerStore();
 
 function quickOpen(tpl: QuickTemplate) {
   ledger.openRecordModal({
     category: tpl.category,
-    subCategory: tpl.subCategory,
+    subCategory: tpl.subCategory || "",
     name: tpl.name,
     amount: tpl.amount,
     account: tpl.account,
+    toAccount: tpl.toAccount,
+    debtAccount: tpl.debtAccount,
     type: tpl.type,
     icon: tpl.icon,
-    remark: `${tpl.account} · ${tpl.subCategory}`,
+    book: tpl.book,
+    reimbursable: tpl.reimbursable,
+    excludeFromReports: tpl.excludeFromReports,
+    remark: tpl.remark || (tpl.subCategory ? `${tpl.account} · ${tpl.subCategory}` : tpl.account),
   });
 }
 </script>

@@ -2,10 +2,11 @@ const text = { type: 'string', maxLength: 2000 }
 const name = { type: 'string', minLength: 1, maxLength: 200 }
 const currency = { type: 'string', pattern: '^[A-Z]{3}$' }
 const date = { type: 'string', format: 'date' }
-const month = { type: 'string', pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
 const monthDay = { type: 'integer', minimum: 1, maximum: 31 }
+const periodMarker = { type: 'string', pattern: '^[0-9]{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?|-Q[1-4])?$' }
 const money = { type: 'number', minimum: -1e12, maximum: 1e12 }
 const positiveMoney = { ...money, exclusiveMinimum: 0 }
+const nonNegativeMoney = { ...money, minimum: 0 }
 const bool = { type: 'boolean' }
 const choices = (...values: Array<string | number>) => ({ enum: values })
 const list = (items: object) => ({ type: 'array', items })
@@ -40,6 +41,11 @@ const record = object({
     settlementUnit: choices('currency'),
   }, ['settlementUnit']),
   balanceAdjustment: choices('balance-only', 'cash-flow'),
+  excludeFromReports: bool,
+  reimbursable: bool,
+  reimbursementOf: name,
+  refundOf: name,
+  settledSourceAmount: positiveMoney,
   type: choices(0, 1, 2, 3), icon: name,
   occurrence: { type: 'string', minLength: 1, maxLength: 240 },
   repaymentRequestedCents: { type: 'integer', minimum: 0, maximum: 2e14 },
@@ -47,7 +53,25 @@ const record = object({
     accountId: name, cents: { type: 'integer', minimum: -2e14, maximum: 2e14 },
     rateFromEntry: { type: 'number', exclusiveMinimum: 0 },
   }, ['rateFromEntry'])), minItems: 1, maxItems: 2 },
-}, ['subCategory', 'tags', 'toAccount', 'debtAccount', 'originalAmount', 'originalCurrency', 'exchangeRate', 'transferExchange', 'balanceAdjustment', 'occurrence', 'balanceEffects', 'repaymentRequestedCents'])
+}, [
+  'subCategory', 'tags', 'toAccount', 'debtAccount', 'originalAmount', 'originalCurrency',
+  'exchangeRate', 'transferExchange', 'balanceAdjustment', 'excludeFromReports',
+  'reimbursable', 'reimbursementOf', 'refundOf', 'settledSourceAmount',
+  'occurrence', 'balanceEffects', 'repaymentRequestedCents',
+])
+
+const bookBudget = object({
+  monthly: nonNegativeMoney,
+  categories: { type: 'object', additionalProperties: nonNegativeMoney },
+  rollover: bool,
+}, ['rollover'])
+
+const template = object({
+  id: name, label: name, category: name, subCategory: text, name,
+  amount: positiveMoney, account: name, toAccount: name, debtAccount: name,
+  type: choices(0, 1, 2, 3), icon: name, remark: text, book: name,
+  reimbursable: bool, excludeFromReports: bool,
+}, ['subCategory', 'toAccount', 'debtAccount', 'remark', 'book', 'reimbursable', 'excludeFromReports'])
 
 export const resourceSchemas = {
   books: list(object({ id: name, name, description: text, currency })),
@@ -56,24 +80,44 @@ export const resourceSchemas = {
   records: list(record),
   accounts: object({
     assets: list(object({
-      ...account, type: choices('电子钱包', '储蓄卡', '充值账户', '理财账户'),
-      category: choices('资金账户', '充值账户', '理财账户'), money: text,
-    }, ['money'])),
-    debts: list(object({ ...account, category: choices('信用账户'), repayDay: monthDay, repayTrackedOn: date, billing }, ['repayDay', 'repayTrackedOn', 'billing'])),
+      ...account,
+      type: choices('电子钱包', '储蓄卡', '充值账户', '理财账户', '借出', '押金', '代垫', '应收款'),
+      category: choices('资金账户', '充值账户', '理财账户', '应收应付'),
+      money: text,
+      dueDate: date,
+    }, ['money', 'dueDate'])),
+    debts: list(object({
+      ...account,
+      category: choices('信用账户', '应收应付'),
+      type: choices('信用负债', '借入', '应付款'),
+      creditLimit: nonNegativeMoney,
+      repayDay: monthDay,
+      repayTrackedOn: date,
+      billing,
+      dueDate: date,
+    }, ['type', 'creditLimit', 'repayDay', 'repayTrackedOn', 'billing', 'dueDate'])),
   }),
   reminders: list(object({
     id: name, bank: name, icon: name, statementLabel: text, dueLabel: text,
     urgencyText: text, urgent: bool, amount: money, paid: bool,
-  })),
+    currency, creditAccount: name, ruleId: name, occurrenceMonth: periodMarker,
+  }, ['currency', 'creditAccount', 'ruleId', 'occurrenceMonth'])),
   'periodic-rules': list(object({
-    id: name, name, kind: choices('收入', '支出'), category: name, account: name,
+    id: name, name, kind: choices('收入', '支出', '转账'), category: name, account: name,
+    toAccount: name,
     amount: positiveMoney, day: monthDay,
-    active: bool, iconSvg: name, book: name, autoPost: bool, startsOn: date, processedThrough: month,
-  }, ['book', 'autoPost', 'startsOn', 'processedThrough'])),
+    frequency: choices('monthly', 'weekly', 'quarterly', 'yearly'),
+    weekday: { type: 'integer', minimum: 1, maximum: 7 },
+    monthOfYear: { type: 'integer', minimum: 1, maximum: 12 },
+    active: bool, iconSvg: name, book: name, autoPost: bool, startsOn: date, processedThrough: periodMarker,
+  }, ['toAccount', 'frequency', 'weekday', 'monthOfYear', 'book', 'autoPost', 'startsOn', 'processedThrough'])),
   budgets: object({
-    monthly: { ...money, minimum: 0 },
-    categories: { type: 'object', additionalProperties: { ...money, minimum: 0 } },
-  }),
+    monthly: nonNegativeMoney,
+    categories: { type: 'object', additionalProperties: nonNegativeMoney },
+    rollover: bool,
+    byBook: { type: 'object', additionalProperties: bookBudget },
+  }, ['rollover', 'byBook']),
+  templates: list(template),
   settings: object({
     currentBook: name, baseCurrency: currency, weekStart: choices('周一', '周日'),
     billReminder: bool, budgetReminder: bool, desktopReminders: bool,
@@ -109,6 +153,7 @@ export const patchSchema = {
 }
 export const resetSchema = object({ revision: revisionSchema, confirm: choices('RESET'), clearLocalBackups: bool }, ['clearLocalBackups'])
 
-const backupResources = object(resourceSchemas)
+// templates is optional in backupResources to remain backward-compatible with older v1 backups.
+const backupResources = object(resourceSchemas, ['templates'])
 export const backupRestoreSchema = object({ revision: revisionSchema, version: choices(1), resources: backupResources })
 export const backupFileSchema = object({ version: choices(1), exportedAt: { type: 'string', format: 'date-time' }, resources: backupResources })

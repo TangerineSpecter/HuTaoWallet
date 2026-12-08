@@ -71,6 +71,16 @@ export const accountIconGroups: { group: string; items: AccountIconPreset[] }[] 
       { icon: "#acc-vipcard", label: "会员储值卡", group: "充值与交通" },
     ],
   },
+  {
+    group: "应收应付往来",
+    items: [
+      { icon: "#acc-person", label: "个人往来", group: "应收应付往来" },
+      { icon: "#acc-deposit-shield", label: "服务押金", group: "应收应付往来" },
+      { icon: "#acc-reimburse", label: "报销代垫", group: "应收应付往来" },
+      { icon: "#acc-handshake", label: "约定借条", group: "应收应付往来" },
+      { icon: "#acc-company", label: "机构商户", group: "应收应付往来" },
+    ],
+  },
 ];
 
 export const allAccountIconPresets: AccountIconPreset[] = accountIconGroups.flatMap(

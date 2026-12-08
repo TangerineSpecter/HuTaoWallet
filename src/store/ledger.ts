@@ -3,7 +3,21 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import api from "@/api/api";
 import { isMockMode } from "@/mock";
-import { daysUntil, monthlyDueDate, runPeriodicRules, shiftMonth, type PeriodicRule } from "../../server/src/walletSchedule";
+import {
+  currentPeriodForRule,
+  daysUntil,
+  listDueOccurrences,
+  monthlyDueDate,
+  occurrenceKeyForDate,
+  runPeriodicRules,
+  shiftMonth,
+  type PeriodicRule,
+} from "../../server/src/walletSchedule";
+import {
+  buildMonthlyNetWorthHistory,
+  calcChangeComparison,
+  recentMonthList,
+} from "@/utils/financeAnalytics";
 import { nextMonthlyDate, statementProgress, type CreditBilling, type CreditStatement } from "@/utils/creditBilling";
 import { walletToday } from "@/utils/walletDate";
 import { billingRules } from "@/views/walletDemoData";
@@ -34,6 +48,16 @@ export interface LedgerTransaction {
   exchangeRate?: number; // 1 unit of originalCurrency in currency
   transferExchange?: TransferExchange;
   balanceAdjustment?: "balance-only" | "cash-flow";
+  /** 仅作为记录展示，不计入收支统计（如专项预算拨入） */
+  excludeFromReports?: boolean;
+  /** 支出是否标记为待报销 */
+  reimbursable?: boolean;
+  /** 报销入账收入关联的原支出流水 ID */
+  reimbursementOf?: string;
+  /** 退款/返现收入关联的原支出流水 ID */
+  refundOf?: string;
+  /** 跨币种报销或退款时折抵原支出币种的金额 */
+  settledSourceAmount?: number;
   type: RecordType;
   icon: string;
   occurrence?: string;
@@ -54,17 +78,20 @@ export interface LedgerTag {
   description?: string;
 }
 
-export type AccountCategory = "资金账户" | "信用账户" | "充值账户" | "理财账户";
+export type AccountCategory = "资金账户" | "信用账户" | "充值账户" | "理财账户" | "应收应付";
+export type ReceivableAccountType = "借出" | "押金" | "代垫" | "应收款";
+export type PayableAccountType = "借入" | "应付款";
 
 export interface AssetAccount {
   id: string;
   name: string;
   remark: string;
   path: string;
-  type: "电子钱包" | "储蓄卡" | "充值账户" | "理财账户";
-  category: "资金账户" | "充值账户" | "理财账户";
+  type: "电子钱包" | "储蓄卡" | "充值账户" | "理财账户" | ReceivableAccountType;
+  category: "资金账户" | "充值账户" | "理财账户" | "应收应付";
   balance: number;
   currency: CurrencyCode;
+  dueDate?: string;
   money?: string;
 }
 
@@ -73,12 +100,21 @@ export interface DebtAccount {
   name: string;
   remark: string;
   path: string;
-  category: "信用账户";
+  category: "信用账户" | "应收应付";
+  type?: "信用负债" | PayableAccountType;
+  creditLimit?: number;
   repayDay?: number;
   repayTrackedOn?: string;
   billing?: CreditBilling;
+  dueDate?: string;
   balance: number;
   currency: CurrencyCode;
+}
+
+export interface BookBudget {
+  monthly: number;
+  categories: Record<string, number>;
+  rollover?: boolean;
 }
 
 export interface LedgerReminder {
@@ -101,12 +137,18 @@ export interface QuickTemplate {
   id: string;
   label: string;
   category: string;
-  subCategory: string;
+  subCategory?: string;
   name: string;
   amount: number;
   account: string;
+  toAccount?: string;
+  debtAccount?: string;
   type: RecordType;
   icon: string;
+  remark?: string;
+  book?: string;
+  reimbursable?: boolean;
+  excludeFromReports?: boolean;
 }
 
 const initialTransactions: LedgerTransaction[] = [
@@ -219,6 +261,7 @@ const initialTransactions: LedgerTransaction[] = [
     category: "交通",
     subCategory: "机场高铁",
     tags: ["可报销", "日常必需"],
+    reimbursable: true,
     name: "机场快线与打车",
     remark: "中信银行 储蓄卡 6423",
     account: "中信银行",
@@ -227,13 +270,54 @@ const initialTransactions: LedgerTransaction[] = [
     icon: "#icon-chuzuche",
   },
   {
+    id: "tx-reimb-demo-exp",
+    date: "2026-11-19",
+    category: "办公",
+    subCategory: "差旅住宿",
+    tags: ["可报销"],
+    reimbursable: true,
+    name: "客户现场差旅酒店",
+    remark: "招商银行信用卡 · 待财务报销",
+    account: "招商银行信用卡",
+    amount: 680,
+    type: 0,
+    icon: "#icon-duizhangdan",
+  },
+  {
+    id: "tx-reimb-done-exp",
+    date: "2026-11-11",
+    category: "办公",
+    subCategory: "办公用品",
+    tags: ["可报销"],
+    reimbursable: true,
+    name: "团队打印耗材采购",
+    remark: "微信钱包 · 已提交报销",
+    account: "微信钱包",
+    amount: 245,
+    type: 0,
+    icon: "#icon-duizhangdan",
+  },
+  {
+    id: "tx-reimb-done-inc",
+    date: "2026-11-15",
+    category: "奖金",
+    subCategory: "补贴报销",
+    reimbursementOf: "tx-reimb-done-exp",
+    name: "报销 · 团队打印耗材采购",
+    remark: "财务报销打款至招商银行",
+    account: "招商银行",
+    amount: 245,
+    type: 1,
+    icon: "#icon-duizhangdan",
+  },
+  {
     id: "tx-17",
     date: "2026-11-21",
     category: "理财",
     subCategory: "货币基金",
     name: "余额理财周收益",
-    remark: "招商银行 · 稳健活期",
-    account: "招商银行",
+    remark: "招商朝朝宝 · 稳健活期",
+    account: "招商朝朝宝",
     amount: 185,
     type: 1,
     icon: "#icon-chongqianbao",
@@ -418,6 +502,7 @@ const initialTransactions: LedgerTransaction[] = [
     remark: "招商银行",
     account: "招商银行",
     amount: 6000,
+    excludeFromReports: true,
     type: 1,
     icon: "#icon-chongqianbao",
   },
@@ -459,6 +544,7 @@ const initialTransactions: LedgerTransaction[] = [
     remark: "微信钱包",
     account: "微信钱包",
     amount: 1200,
+    excludeFromReports: true,
     type: 1,
     icon: "#icon-chongqianbao",
   },
@@ -494,19 +580,21 @@ const initialTransactions: LedgerTransaction[] = [
   { id: "tx-h-02c", book: "默认账本", date: "2026-02-25", category: "住房", subCategory: "房租月供", name: "2 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
   { id: "tx-h-01a", book: "默认账本", date: "2026-01-10", category: "工资", subCategory: "基本薪资", name: "1 月薪资与年终奖", remark: "招商银行", account: "招商银行", amount: 22500, type: 1, icon: "#icon-chongqianbao" },
   { id: "tx-h-01b", book: "默认账本", date: "2026-01-25", category: "住房", subCategory: "房租月供", name: "1 月房租物业", remark: "招商银行", account: "招商银行", amount: 3200, type: 0, icon: "#icon-chuang" },
-  { id: "tx-h-01c", book: "旅行基金", date: "2026-01-20", category: "经费", subCategory: "预算拨入", name: "年度旅行基金启动金", remark: "招商银行", account: "招商银行", amount: 5000, type: 1, icon: "#icon-chongqianbao" },
+  { id: "tx-h-01c", book: "旅行基金", date: "2026-01-20", category: "经费", subCategory: "预算拨入", name: "年度旅行基金启动金", remark: "招商银行", account: "招商银行", amount: 5000, excludeFromReports: true, type: 1, icon: "#icon-chongqianbao" },
 ];
 
 const initialReminders: LedgerReminder[] = [
   {
     id: "rem-1",
-    bank: "中信银行信用卡",
-    icon: "#icon-zhongxinyinhang",
+    bank: "招商银行信用卡",
+    icon: "#icon-zhaoshangyinhang",
     statementLabel: "出账日 11月10日",
     dueLabel: "到期还款日 11月30日",
     urgencyText: "明天需还款",
     urgent: true,
     amount: 2480,
+    currency: "CNY",
+    creditAccount: "招商银行信用卡",
     paid: false,
   },
   {
@@ -518,6 +606,7 @@ const initialReminders: LedgerReminder[] = [
     urgencyText: "6 天后扣款",
     urgent: false,
     amount: 3200,
+    currency: "CNY",
     paid: false,
   },
 ];
@@ -889,10 +978,14 @@ interface MarketRates {
 }
 
 function currencyMeta(code: CurrencyCode) {
-  const name = new Intl.DisplayNames(["zh-CN"], { type: "currency" }).of(code) || code;
-  const symbol = new Intl.NumberFormat("zh-CN", { style: "currency", currency: code })
-    .formatToParts(0).find((part) => part.type === "currency")?.value || code;
-  return { code, name, symbol };
+  try {
+    const name = new Intl.DisplayNames(["zh-CN"], { type: "currency" }).of(code) || code;
+    const symbol = new Intl.NumberFormat("zh-CN", { style: "currency", currency: code })
+      .formatToParts(0).find((part) => part.type === "currency")?.value || code;
+    return { code, name, symbol };
+  } catch {
+    return { code, name: code, symbol: code };
+  }
 }
 
 function errorMessage(error: unknown, fallback: string) {
@@ -956,12 +1049,42 @@ export const useLedgerStore = defineStore("ledger", () => {
     return (amount * fromRate) / toRate;
   }
 
-  function formatCurrency(amount: number, code: CurrencyCode = baseCurrency.value) {
+  const privacyMode = ref(
+    typeof globalThis.localStorage !== "undefined" &&
+      globalThis.localStorage.getItem("hutao-privacy-mode") === "1"
+  );
+
+  function togglePrivacyMode(next?: boolean) {
+    privacyMode.value = next === undefined ? !privacyMode.value : next;
+    try {
+      globalThis.localStorage?.setItem("hutao-privacy-mode", privacyMode.value ? "1" : "0");
+    } catch {
+      // Ignore storage quota or private browsing errors.
+    }
+  }
+
+  function maskText(text: string) {
+    return privacyMode.value ? "****" : text;
+  }
+
+  function formatCurrency(
+    amount: number,
+    code: CurrencyCode = baseCurrency.value,
+    options?: { bypassPrivacy?: boolean }
+  ) {
     if (!Number.isFinite(amount)) return "—";
-    const options: Intl.NumberFormatOptions = { style: "currency", currency: code };
-    // Older records may have fractional balances in currencies normally displayed as whole units.
-    if (toAccountCents(amount) % currencyUnitCents(code)) options.maximumFractionDigits = 2;
-    return new Intl.NumberFormat("zh-CN", options).format(amount);
+    if (privacyMode.value && !options?.bypassPrivacy) {
+      const symbol = exchangeRates.value.find((item) => item.code === code)?.symbol || currencyMeta(code).symbol;
+      return `${symbol}****`;
+    }
+    try {
+      const fmtOptions: Intl.NumberFormatOptions = { style: "currency", currency: code };
+      // Older records may have fractional balances in currencies normally displayed as whole units.
+      if (toAccountCents(amount) % currencyUnitCents(code)) fmtOptions.maximumFractionDigits = 2;
+      return new Intl.NumberFormat("zh-CN", fmtOptions).format(amount);
+    } catch {
+      return `${amount.toFixed(2)} ${code}`;
+    }
   }
 
   const accounts = ref<AssetAccount[]>([
@@ -1011,6 +1134,26 @@ export const useLedgerStore = defineStore("ledger", () => {
       balance: 15200,
       currency: "CNY",
     },
+    {
+      id: "acc-recv-1",
+      name: "张三",
+      remark: "朋友周转借出",
+      path: "#acc-person",
+      type: "借出",
+      category: "应收应付",
+      balance: 1500,
+      currency: "CNY",
+    },
+    {
+      id: "acc-recv-2",
+      name: "自如租赁",
+      remark: "租房押金 · 退租可退",
+      path: "#acc-deposit-shield",
+      type: "押金",
+      category: "应收应付",
+      balance: 3200,
+      currency: "CNY",
+    },
   ]);
   const debtAccounts = ref<DebtAccount[]>([
     {
@@ -1019,6 +1162,9 @@ export const useLedgerStore = defineStore("ledger", () => {
       remark: "信用卡 6803",
       path: "#icon-zhaoshangyinhang",
       category: "信用账户",
+      type: "信用负债",
+      creditLimit: 50000,
+      repayDay: 18,
       balance: 2480,
       currency: "CNY",
     },
@@ -1028,6 +1174,9 @@ export const useLedgerStore = defineStore("ledger", () => {
       remark: "信用卡 8819",
       path: "#icon-zhongxinyinhang",
       category: "信用账户",
+      type: "信用负债",
+      creditLimit: 30000,
+      repayDay: 25,
       balance: 0,
       currency: "CNY",
     },
@@ -1037,24 +1186,149 @@ export const useLedgerStore = defineStore("ledger", () => {
       remark: "按揭专户",
       path: "#icon-gongshangyinhang",
       category: "信用账户",
+      type: "信用负债",
       balance: 0,
       currency: "CNY",
     },
+    {
+      id: "debt-pay-1",
+      name: "李四",
+      remark: "临时周转借入",
+      path: "#acc-person",
+      category: "应收应付",
+      type: "借入",
+      balance: 800,
+      currency: "CNY",
+    },
   ]);
+
+  function isDebtAccount(account: Pick<AssetAccount | DebtAccount, "id" | "category" | "type">) {
+    if (debtAccounts.value.some((item) => item.id === account.id)) return true;
+    return account.category === "信用账户" || account.type === "借入" || account.type === "应付款";
+  }
+
+  const creditCardAccounts = computed(() =>
+    debtAccounts.value.filter((item) => item.category === "信用账户")
+  );
+  const receivableAccounts = computed(() =>
+    accounts.value.filter((item) => item.category === "应收应付")
+  );
+  const payableAccounts = computed(() =>
+    debtAccounts.value.filter((item) => item.category === "应收应付")
+  );
+
   const creditDebt = computed(() => Number(debtAccounts.value
     .filter(item => item.balance > 0)
-    .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), 0)
+    .reduce((sum, item) => {
+      const amount = convertAmount(item.balance, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0)
     .toFixed(2)));
+  const creditCardDebt = computed(() => Number(creditCardAccounts.value
+    .filter(item => item.balance > 0)
+    .reduce((sum, item) => {
+      const amount = convertAmount(item.balance, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0)
+    .toFixed(2)));
+  const payableDebt = computed(() => Number(payableAccounts.value
+    .filter(item => item.balance > 0)
+    .reduce((sum, item) => {
+      const amount = convertAmount(item.balance, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0)
+    .toFixed(2)));
+  const totalReceivables = computed(() => Number(receivableAccounts.value
+    .reduce((sum, item) => {
+      const amount = convertAmount(item.balance, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0)
+    .toFixed(2)));
+  const totalCreditLimit = computed(() => Number(creditCardAccounts.value
+    .reduce((sum, item) => {
+      if (!item.creditLimit || item.creditLimit <= 0) return sum;
+      const amount = convertAmount(item.creditLimit, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0)
+    .toFixed(2)));
+  const totalCreditAvailable = computed(() => Number(creditCardAccounts.value
+    .reduce((sum, item) => {
+      if (!item.creditLimit || item.creditLimit <= 0) return sum;
+      const avail = Math.max(0, item.creditLimit - Math.max(0, item.balance));
+      const amount = convertAmount(avail, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0)
+    .toFixed(2)));
+  const creditLimitUtilization = computed(() => {
+    if (totalCreditLimit.value <= 0) return 0;
+    const usedOnLimited = creditCardAccounts.value.reduce((sum, item) => {
+      if (!item.creditLimit || item.creditLimit <= 0 || item.balance <= 0) return sum;
+      const amount = convertAmount(Math.min(item.balance, item.creditLimit), item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0);
+    return Math.min(100, Number(((usedOnLimited / totalCreditLimit.value) * 100).toFixed(1)));
+  });
   const creditOverpayment = computed(() => debtAccounts.value
     .filter(item => item.balance < 0)
-    .reduce((sum, item) => sum + convertAmount(-item.balance, item.currency, baseCurrency.value), 0));
-  const monthlyBudget = ref(8000);
+    .reduce((sum, item) => {
+      const amount = convertAmount(-item.balance, item.currency, baseCurrency.value);
+      return Number.isFinite(amount) ? sum + amount : sum;
+    }, 0));
   const bookList = ref<BookMeta[]>([
     { id: "book-1", name: "默认账本", description: "个人日常收支与全资产主力账本", currency: "CNY" },
     { id: "book-2", name: "旅行基金", description: "交通住宿、门票餐饮与汇率换算专项", currency: "JPY" },
     { id: "book-3", name: "宠物专项", description: "主粮零食、猫砂用品与医疗护理记录", currency: "CNY" },
   ]);
   const currentBook = ref("默认账本");
+  const budgetsByBook = ref<Record<string, BookBudget>>(Object.assign(Object.create(null), {
+    默认账本: {
+      monthly: 8000,
+      rollover: false,
+      categories: Object.assign(Object.create(null), {
+        住房: 3500, 餐饮: 1800, 娱乐: 600, 宠物: 500, 日用品: 800, 交通: 500, 通信: 300,
+      }),
+    },
+    旅行基金: {
+      monthly: 4000,
+      rollover: true,
+      categories: Object.assign(Object.create(null), {
+        机酒交通: 2200, 美食探店: 1000, 门票体验: 800,
+      }),
+    },
+    宠物专项: {
+      monthly: 1200,
+      rollover: false,
+      categories: Object.assign(Object.create(null), {
+        口粮零食: 600, 医疗护理: 400, 玩具用品: 200,
+      }),
+    },
+  }));
+
+  function ensureBookBudget(bookName = currentBook.value): BookBudget {
+    if (!Object.prototype.hasOwnProperty.call(budgetsByBook.value, bookName)) {
+      budgetsByBook.value[bookName] = {
+        monthly: 0,
+        rollover: false,
+        categories: Object.assign(Object.create(null), {}),
+      };
+    }
+    return budgetsByBook.value[bookName];
+  }
+
+  const monthlyBudget = computed<number>({
+    get: () => ensureBookBudget(currentBook.value).monthly,
+    set: (value) => {
+      ensureBookBudget(currentBook.value).monthly = Math.max(0, Number(value) || 0);
+    },
+  });
+  const budgetRollover = computed<boolean>({
+    get: () => Boolean(ensureBookBudget(currentBook.value).rollover),
+    set: (value) => {
+      ensureBookBudget(currentBook.value).rollover = Boolean(value);
+    },
+  });
+  const categoryLimits = computed<Record<string, number>>(() => ensureBookBudget(currentBook.value).categories);
+  const templates = ref<QuickTemplate[]>(quickTemplates.map((item) => ({ ...item })));
   const today = ref(walletToday());
   const currentMonth = computed(() => today.value.slice(0, 7));
   const books = computed(() => bookList.value.map((b) => b.name));
@@ -1089,15 +1363,25 @@ export const useLedgerStore = defineStore("ledger", () => {
   const sidebarCollapsed = ref(false);
 
   const transactions = ref<LedgerTransaction[]>([...initialTransactions]);
-  const reportTransactions = computed(() => transactions.value.filter(tx => tx.balanceAdjustment !== "balance-only"));
+  const reportTransactions = computed(() => transactions.value.filter(
+    tx => tx.balanceAdjustment !== "balance-only" && !tx.excludeFromReports
+  ));
   const currentBookTransactions = computed(() => reportTransactions.value.filter(
     (tx) => (tx.book || "默认账本") === currentBook.value
   ));
 
+  function hasMissingRate(tx: LedgerTransaction) {
+    const currency = tx.currency || "CNY";
+    return currency !== baseCurrency.value &&
+      !Number.isFinite(convertAmount(tx.amount, currency, baseCurrency.value));
+  }
+
   function reportAmount(tx: LedgerTransaction) {
-    return tx.currency === baseCurrency.value
-      ? tx.amount
-      : convertAmount(tx.amount, tx.currency || "CNY", baseCurrency.value);
+    const currency = tx.currency || "CNY";
+    if (currency === baseCurrency.value) return tx.amount;
+    const converted = convertAmount(tx.amount, currency, baseCurrency.value);
+    // 缺失汇率时不能把 NaN 传染到整页汇总，缺汇率由 hasMissingRate 单独提示。
+    return Number.isFinite(converted) ? converted : 0;
   }
 
   function transferReceivedAmount(tx: LedgerTransaction) {
@@ -1105,14 +1389,11 @@ export const useLedgerStore = defineStore("ledger", () => {
   }
   const reminders = ref<LedgerReminder[]>([...initialReminders]);
   const tags = ref<LedgerTag[]>(initialTags.map((t) => ({ ...t })));
-  const categoryLimits = ref<Record<string, number>>(Object.assign(Object.create(null), {
-    住房: 3500, 餐饮: 1800, 娱乐: 600, 宠物: 500, 日用品: 800, 交通: 500, 通信: 300,
-  }));
   const ruleIcons: Record<string, string> = {
     住房: "#icon-chuang", 通信: "#icon-WiFi", 工资: "#icon-chongqianbao", 娱乐: "#icon-youxi", 运动: "#cat-sport",
   };
   const periodicRules = ref<PeriodicRule[]>(billingRules.map(({ icon, ...rule }, idx) => ({
-    ...rule, id: `rule-${idx + 1}`, iconSvg: ruleIcons[rule.category] || "#icon-duizhangdan",
+    ...rule, id: `rule-${idx + 1}`, frequency: "monthly" as const, iconSvg: ruleIcons[rule.category] || "#icon-duizhangdan",
   })));
   const dismissedReminders = ref<string[]>([]);
   const skippedOccurrences = ref<string[]>([]);
@@ -1128,7 +1409,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       rows.push({
         id, bank: name, icon, due, dueLabel: due, statementLabel: label, amount, currency, ...action,
         urgent: days <= 0,
-        urgencyText: days < 0 ? `逾期 ${-days} 天` : days === 0 ? "今日到期" : "明日到期",
+        urgencyText: days < 0 ? `逾期 ${-days} 天` : days === 0 ? "今日到期" : `${days} 天后到期`,
         paid,
       });
       return !paid;
@@ -1141,7 +1422,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       }
       return dates;
     }
-    for (const account of debtAccounts.value) {
+    for (const account of creditCardAccounts.value) {
       const statement = account.billing?.statements.filter(item => item.closedOn <= today.value)
         .reduce<CreditStatement | undefined>(
           (latest, item) => !latest || item.closedOn > latest.closedOn ? item : latest, undefined);
@@ -1165,16 +1446,28 @@ export const useLedgerStore = defineStore("ledger", () => {
           "信用账户还款", { creditAccount: account.name })) break;
       }
     }
+    for (const account of payableAccounts.value) {
+      if (!account.dueDate || account.balance <= 0) continue;
+      if (daysUntil(today.value, account.dueDate) <= 3) {
+        append(`payable/${account.id}/${account.dueDate}`, account.name, account.path,
+          account.dueDate, account.balance, account.currency, `${account.type || "应付"}到期`, { creditAccount: account.name });
+      }
+    }
+    const reminderHorizon = monthlyDueDate(shiftMonth(month, 1), 31);
     for (const rule of periodicRules.value) {
-      if (!rule.active || rule.kind !== "支出") continue;
+      if (!rule.active || (rule.kind !== "支出" && rule.kind !== "转账")) continue;
       const account = [...accounts.value, ...debtAccounts.value].find(item => item.name === rule.account);
       if (!account) continue;
-      for (const { period, due } of upcomingDates(rule.day, rule.startsOn)) {
+      const startFrom = rule.startsOn ?? `${month}-01`;
+      const candidates = listDueOccurrences(rule, startFrom, reminderHorizon);
+      for (const { period, due } of candidates) {
+        if (daysUntil(today.value, due) > 1) break;
         const occurrence = `${rule.id}/${period}`;
-        if (bookedOccurrences.value.has(occurrence) || (rule.processedThrough && period <= rule.processedThrough) ||
+        if (bookedOccurrences.value.has(occurrence) ||
+          (rule.processedThrough && (due <= rule.processedThrough || period <= rule.processedThrough)) ||
           skippedOccurrences.value.includes(occurrence)) continue;
         if (append(`period/${occurrence}`, rule.name, rule.iconSvg, due, rule.amount, account.currency,
-          "周期账单", { ruleId: rule.id, occurrenceMonth: period })) break;
+          rule.kind === "转账" ? "周期转账" : "周期账单", { ruleId: rule.id, occurrenceMonth: period })) break;
       }
     }
     return [...rows.sort((a, b) => Number(a.paid) - Number(b.paid) || a.due.localeCompare(b.due)), ...reminders.value];
@@ -1184,7 +1477,19 @@ export const useLedgerStore = defineStore("ledger", () => {
     today.value = walletToday();
     if (!isMockMode) return;
     const allAccounts = [...accounts.value, ...debtAccounts.value];
-    const result = runPeriodicRules(periodicRules.value, transactions.value, allAccounts, currentBook.value, today.value, skippedOccurrences.value);
+    const debtIds = new Set(debtAccounts.value.map(item => item.id));
+    const result = runPeriodicRules(
+      periodicRules.value,
+      transactions.value,
+      allAccounts,
+      currentBook.value,
+      today.value,
+      skippedOccurrences.value,
+      {
+        debtIds,
+        rateLookup: (from, to) => convertAmount(1, from, to),
+      }
+    );
     if (result.changed) {
       periodicRules.value = result.rules;
       const balanceById = new Map(result.accounts.map(account => [account.id, account.balance]));
@@ -1196,6 +1501,19 @@ export const useLedgerStore = defineStore("ledger", () => {
   const showDemoTrends = computed(() => isMockMode && !demoCleared.value);
 
   function walletResources() {
+    const primaryBookName = bookList.value[0]?.name ?? currentBook.value;
+    const primaryBudget = ensureBookBudget(primaryBookName);
+    const byBook: Record<string, BookBudget> = {};
+    for (const book of bookList.value) {
+      const b = budgetsByBook.value[book.name];
+      if (b) {
+        byBook[book.name] = {
+          monthly: b.monthly,
+          categories: { ...b.categories },
+          rollover: Boolean(b.rollover),
+        };
+      }
+    }
     return {
       books: bookList.value,
       categories: categoryByBook.value,
@@ -1204,7 +1522,13 @@ export const useLedgerStore = defineStore("ledger", () => {
       accounts: { assets: accounts.value, debts: debtAccounts.value },
       reminders: reminders.value,
       "periodic-rules": periodicRules.value,
-      budgets: { monthly: monthlyBudget.value, categories: categoryLimits.value },
+      budgets: {
+        monthly: primaryBudget.monthly,
+        categories: { ...primaryBudget.categories },
+        rollover: Boolean(primaryBudget.rollover),
+        byBook,
+      },
+      templates: templates.value,
       settings: {
         currentBook: currentBook.value, baseCurrency: baseCurrency.value,
         weekStart: weekStart.value, billReminder: billReminder.value, budgetReminder: budgetReminder.value,
@@ -1217,10 +1541,10 @@ export const useLedgerStore = defineStore("ledger", () => {
 
   type Resources = ReturnType<typeof walletResources>;
   type Snapshot = { revision: number; resources: Resources };
-  type Backup = { version: 1; exportedAt: string; resources: Resources };
+  type Backup = { version: 1; exportedAt: string; resources: Omit<Resources, "templates"> & { templates?: QuickTemplate[] } };
   type ResourceKey = keyof Resources;
 
-  function applyResources(data: Resources) {
+  function applyResources(data: Omit<Resources, "templates"> & { templates?: QuickTemplate[] }) {
     const { settings, budgets } = data;
     const categories: Record<string, CategoryMeta[]> = Object.assign(Object.create(null), data.categories);
     for (const book of data.books) {
@@ -1241,8 +1565,30 @@ export const useLedgerStore = defineStore("ledger", () => {
     debtAccounts.value = data.accounts.debts;
     reminders.value = data.reminders;
     periodicRules.value = data["periodic-rules"];
-    monthlyBudget.value = budgets.monthly;
-    categoryLimits.value = Object.assign(Object.create(null), budgets.categories);
+    templates.value = Array.isArray(data.templates) ? data.templates.map(item => ({ ...item })) : [];
+
+    const nextBudgets: Record<string, BookBudget> = Object.assign(Object.create(null), {});
+    const rawByBook = budgets.byBook;
+    if (rawByBook && Object.keys(rawByBook).length > 0) {
+      for (const [bookName, item] of Object.entries(rawByBook)) {
+        if (!data.books.some(b => b.name === bookName)) continue;
+        nextBudgets[bookName] = {
+          monthly: item.monthly,
+          rollover: Boolean(item.rollover),
+          categories: Object.assign(Object.create(null), item.categories),
+        };
+      }
+    }
+    const primaryName = data.books[0]?.name ?? settings.currentBook;
+    if (!nextBudgets[primaryName]) {
+      nextBudgets[primaryName] = {
+        monthly: budgets.monthly,
+        rollover: Boolean(budgets.rollover),
+        categories: Object.assign(Object.create(null), budgets.categories),
+      };
+    }
+    budgetsByBook.value = nextBudgets;
+
     currentBook.value = settings.currentBook;
     baseCurrency.value = settings.baseCurrency;
     weekStart.value = settings.weekStart;
@@ -1260,6 +1606,7 @@ export const useLedgerStore = defineStore("ledger", () => {
   const resettingWallet = ref(false);
   const walletError = ref("");
   const walletConflict = ref(false);
+  const lastSavedAt = ref<string | null>(null);
   let revision = 0;
   let saved: Partial<Record<ResourceKey, string>> = {};
   let pendingSave: Promise<boolean> | undefined;
@@ -1275,6 +1622,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     applyResources(snapshot.resources);
     revision = snapshot.revision;
     saved = captureResources();
+    lastSavedAt.value = new Date().toISOString();
   }
 
   async function loadWallet() {
@@ -1402,6 +1750,7 @@ export const useLedgerStore = defineStore("ledger", () => {
           );
           revision = data.revision;
           saved = current;
+          lastSavedAt.value = new Date().toISOString();
         }
         return false;
       } catch (error) {
@@ -1471,7 +1820,8 @@ export const useLedgerStore = defineStore("ledger", () => {
         applyResources({
           books: [{ id: "book-default", name: "默认账本", description: "", currency: "CNY" }],
           categories: {}, tags: [], accounts: { assets: [], debts: [] }, records: [],
-          reminders: [], "periodic-rules": [], budgets: { monthly: 0, categories: {} },
+          reminders: [], "periodic-rules": [], budgets: { monthly: 0, categories: {}, rollover: false, byBook: {} },
+          templates: [],
           settings: { currentBook: "默认账本", baseCurrency: "CNY", weekStart: "周一", billReminder: true, budgetReminder: true, dismissedReminders: [], skippedOccurrences: [], desktopReminders: false },
           "rate-overrides": {},
         });
@@ -1526,35 +1876,91 @@ export const useLedgerStore = defineStore("ledger", () => {
   const totalAssets = computed(() =>
     Number(
       accounts.value
-        .reduce((sum, item) => sum + convertAmount(item.balance, item.currency, baseCurrency.value), creditOverpayment.value)
+        .reduce((sum, item) => {
+          const amount = convertAmount(item.balance, item.currency, baseCurrency.value);
+          return Number.isFinite(amount) ? sum + amount : sum;
+        }, creditOverpayment.value)
         .toFixed(2)
     )
   );
   const netWorth = computed(() => Number((totalAssets.value - creditDebt.value).toFixed(2)));
 
-  const monthlyExpense = computed(() =>
-    currentBookTransactions.value
-      .filter((t) => t.type === 0 && t.date.startsWith(currentMonth.value))
-      .reduce((sum, t) => sum + reportAmount(t), 0)
-  );
+  function sumBookExpenseIn(bookName: string, prefix: string) {
+    return Number((reportTransactions.value
+      .filter((t) => (t.book || "默认账本") === bookName && t.type === 0 && t.date.startsWith(prefix))
+      .reduce((sum, t) => sum + Math.round(reportAmount(t) * 100), 0) / 100).toFixed(2));
+  }
 
-  const monthlyIncome = computed(() =>
-    currentBookTransactions.value
-      .filter((t) => t.type === 1 && t.date.startsWith(currentMonth.value))
-      .reduce((sum, t) => sum + reportAmount(t), 0)
+  function sumBookIncomeIn(bookName: string, prefix: string) {
+    return Number((reportTransactions.value
+      .filter((t) => (t.book || "默认账本") === bookName && t.type === 1 && t.date.startsWith(prefix))
+      .reduce((sum, t) => sum + Math.round(reportAmount(t) * 100), 0) / 100).toFixed(2));
+  }
+
+  function sumExpenseIn(prefix: string) {
+    return sumBookExpenseIn(currentBook.value, prefix);
+  }
+
+  function sumIncomeIn(prefix: string) {
+    return sumBookIncomeIn(currentBook.value, prefix);
+  }
+
+  function getMonthRollover(bookName: string, month: string) {
+    const budget = ensureBookBudget(bookName);
+    if (!budget.rollover || budget.monthly <= 0) return 0;
+    const prevMonth = shiftMonth(month, -1);
+    const prevMonthEnd = monthlyDueDate(prevMonth, 31);
+    const hasPriorActivity = transactions.value.some(
+      (tx) => (tx.book || "默认账本") === bookName && tx.date <= prevMonthEnd
+    );
+    if (!hasPriorActivity) return 0;
+    const prevExpense = sumBookExpenseIn(bookName, prevMonth);
+    return Math.max(0, Number((budget.monthly - prevExpense).toFixed(2)));
+  }
+
+  function getBudgetHistory(bookName = currentBook.value, monthsCount = 6) {
+    const budget = ensureBookBudget(bookName);
+    const months = recentMonthList(currentMonth.value, monthsCount);
+    return months.map((ym) => {
+      const rollover = getMonthRollover(bookName, ym);
+      const effectiveBudget = Number((budget.monthly + rollover).toFixed(2));
+      const actual = sumBookExpenseIn(bookName, ym);
+      const variance = Number((effectiveBudget - actual).toFixed(2));
+      const usedPercent = effectiveBudget > 0 ? Math.round((actual / effectiveBudget) * 100) : 0;
+      const [y, m] = ym.split("-");
+      return {
+        month: ym,
+        label: `${y.slice(2)}/${Number(m)}月`,
+        budget: budget.monthly,
+        rollover,
+        effectiveBudget,
+        actual,
+        variance,
+        usedPercent,
+      };
+    });
+  }
+
+  const monthlyExpense = computed(() => sumExpenseIn(currentMonth.value));
+  const monthlyIncome = computed(() => sumIncomeIn(currentMonth.value));
+  const monthlyBudgetRollover = computed(() => getMonthRollover(currentBook.value, currentMonth.value));
+  const effectiveMonthlyBudget = computed(() =>
+    Number((monthlyBudget.value + monthlyBudgetRollover.value).toFixed(2))
   );
 
   const remainingBudget = computed(() =>
-    Math.max(0, monthlyBudget.value - monthlyExpense.value)
+    Number.isFinite(monthlyExpense.value)
+      ? Math.max(0, Number((effectiveMonthlyBudget.value - monthlyExpense.value).toFixed(2)))
+      : effectiveMonthlyBudget.value
   );
 
   const budgetUsedPercent = computed(() => {
-    if (monthlyBudget.value <= 0) return 0;
-    return Math.min(100, Math.round((monthlyExpense.value / monthlyBudget.value) * 100));
+    if (!Number.isFinite(monthlyExpense.value) || effectiveMonthlyBudget.value <= 0) return 0;
+    return Math.min(100, Math.round((monthlyExpense.value / effectiveMonthlyBudget.value) * 100));
   });
 
   const savingsRate = computed(() => {
-    if (monthlyIncome.value <= 0) return 0;
+    if (!Number.isFinite(monthlyIncome.value) || !Number.isFinite(monthlyExpense.value) || monthlyIncome.value <= 0) return 0;
     return Math.max(
       0,
       Math.round(((monthlyIncome.value - monthlyExpense.value) / monthlyIncome.value) * 100)
@@ -1562,45 +1968,89 @@ export const useLedgerStore = defineStore("ledger", () => {
   });
 
   /** 跟随首页收支日历当前激活周期（支持月视图/年视图）动态汇总 */
-  const activePeriodExpense = computed(() =>
-    Number(
-      currentBookTransactions.value
-        .filter((t) => t.type === 0 && t.date.startsWith(activePeriodPrefix.value))
-        .reduce((sum, t) => sum + reportAmount(t), 0)
-        .toFixed(2)
-    )
-  );
+  const activePeriodExpense = computed(() => sumExpenseIn(activePeriodPrefix.value));
 
-  const activePeriodIncome = computed(() =>
-    Number(
-      currentBookTransactions.value
-        .filter((t) => t.type === 1 && t.date.startsWith(activePeriodPrefix.value))
-        .reduce((sum, t) => sum + reportAmount(t), 0)
-        .toFixed(2)
-    )
-  );
+  const activePeriodIncome = computed(() => sumIncomeIn(activePeriodPrefix.value));
 
-  const activePeriodBudget = computed(() =>
-    isAnnualOverview.value ? monthlyBudget.value * 12 : monthlyBudget.value
-  );
+  const activePeriodBudget = computed(() => {
+    if (isAnnualOverview.value) return Number((monthlyBudget.value * 12).toFixed(2));
+    const rollover = getMonthRollover(currentBook.value, activePeriodPrefix.value);
+    return Number((monthlyBudget.value + rollover).toFixed(2));
+  });
 
   const activeRemainingBudget = computed(() =>
-    Math.max(0, activePeriodBudget.value - activePeriodExpense.value)
+    Number.isFinite(activePeriodExpense.value)
+      ? Math.max(0, Number((activePeriodBudget.value - activePeriodExpense.value).toFixed(2)))
+      : activePeriodBudget.value
   );
 
   const activeBudgetUsedPercent = computed(() => {
-    if (activePeriodBudget.value <= 0) return 0;
+    if (!Number.isFinite(activePeriodExpense.value) || activePeriodBudget.value <= 0) return 0;
     return Math.min(100, Math.round((activePeriodExpense.value / activePeriodBudget.value) * 100));
   });
 
   const activeSavingsRate = computed(() => {
-    if (activePeriodIncome.value <= 0) return 0;
+    if (!Number.isFinite(activePeriodIncome.value) || !Number.isFinite(activePeriodExpense.value) ||
+      activePeriodIncome.value <= 0) return 0;
     return Math.max(
       0,
       Math.round(
         ((activePeriodIncome.value - activePeriodExpense.value) / activePeriodIncome.value) * 100
       )
     );
+  });
+
+  function getNetWorthHistory(option: number | { year: number } = 6) {
+    const months = typeof option === "number"
+      ? recentMonthList(currentMonth.value, option)
+      : Array.from({ length: 12 }, (_, idx) => `${option.year}-${String(idx + 1).padStart(2, "0")}`)
+          .filter((ym) => ym <= currentMonth.value || option.year < Number(currentMonth.value.slice(0, 4)));
+    const allInputs = [
+      ...accounts.value.map((acc) => ({
+        id: acc.id,
+        name: acc.name,
+        balance: acc.balance,
+        currency: acc.currency,
+        isDebt: false,
+      })),
+      ...debtAccounts.value.map((acc) => ({
+        id: acc.id,
+        name: acc.name,
+        balance: acc.balance,
+        currency: acc.currency,
+        isDebt: true,
+      })),
+    ];
+    return buildMonthlyNetWorthHistory(
+      allInputs,
+      transactions.value,
+      months,
+      today.value,
+      baseCurrency.value,
+      convertAmount
+    );
+  }
+
+  /** 真实环比（月视图较上月）或同比（年视图较去年）对比 */
+  const activePeriodComparison = computed(() => {
+    const prefix = activePeriodPrefix.value;
+    const isYear = isAnnualOverview.value;
+    const prevPrefix = isYear
+      ? String(Number(prefix) - 1)
+      : shiftMonth(prefix, -1);
+    const compareLabel = isYear ? "较去年" : "较上月";
+    const prevExpense = sumExpenseIn(prevPrefix);
+    const prevIncome = sumIncomeIn(prevPrefix);
+    const nwPoints = getNetWorthHistory(2);
+    const prevNetWorth = nwPoints.length >= 2 ? nwPoints[0].netWorth : netWorth.value;
+    const netWorthChange = calcChangeComparison(netWorth.value, prevNetWorth);
+    return {
+      compareLabel,
+      prevPrefix,
+      expense: calcChangeComparison(activePeriodExpense.value, prevExpense),
+      income: calcChangeComparison(activePeriodIncome.value, prevIncome),
+      netWorth: netWorthChange,
+    };
   });
 
   const categoryBreakdown = computed(() => {
@@ -1611,6 +2061,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     }
     return Array.from(map.entries())
       .map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }))
+      .filter((item) => item.value > 0)
       .sort((a, b) => b.value - a.value);
   });
 
@@ -1623,6 +2074,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     }
     return Array.from(map.entries())
       .map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }))
+      .filter((item) => item.value > 0)
       .sort((a, b) => b.value - a.value);
   });
 
@@ -1662,8 +2114,10 @@ export const useLedgerStore = defineStore("ledger", () => {
             parent: item.name,
             value: Number(subVal.toFixed(2)),
           }))
+          .filter((item) => item.value > 0)
           .sort((a, b) => b.value - a.value),
       }))
+      .filter((item) => item.value > 0)
       .sort((a, b) => b.value - a.value);
   }
 
@@ -1680,12 +2134,7 @@ export const useLedgerStore = defineStore("ledger", () => {
         incomeMap.set(tx.date, (incomeMap.get(tx.date) || 0) + reportAmount(tx));
       }
     }
-    const isDemoCurrentMonth = showDemoTrends.value && currentBook.value === "默认账本" && year === 2026 && month === 11;
-    const expenseBaseline: Record<number, number> = {
-      1: 95, 3: 142, 5: 79, 7: 230, 9: 64, 11: 118, 12: 265,
-      14: 190, 17: 74, 19: 156,
-    };
-    const daysInMonth = isDemoCurrentMonth ? 29 : new Date(year, month, 0).getDate();
+    const daysInMonth = new Date(year, month, 0).getDate();
     for (let d = 1; d <= daysInMonth; d++) {
       const dd = String(d).padStart(2, "0");
       const dateStr = `${monthPrefix}-${dd}`;
@@ -1694,12 +2143,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       days.push({
         date: dateStr,
         day: `${d}日`,
-        expense:
-          actualExpense > 0
-            ? Number(actualExpense.toFixed(2))
-            : isDemoCurrentMonth
-              ? expenseBaseline[d] || 48
-              : 0,
+        expense: Number(actualExpense.toFixed(2)),
         income: Number(actualIncome.toFixed(2)),
       });
     }
@@ -1799,22 +2243,50 @@ export const useLedgerStore = defineStore("ledger", () => {
     recordPreset.value = null;
   }
 
-  function openRuleOccurrence(id: string, month = currentMonth.value, date = today.value) {
+  function openRuleOccurrence(id: string, period?: string, date = today.value) {
     const rule = periodicRules.value.find(item => item.id === id);
     if (!rule) return;
-    const occurrence = `${rule.id}/${month}`;
+    const resolvedPeriod = period ?? currentPeriodForRule(rule, date).period;
+    const occurrence = `${rule.id}/${resolvedPeriod}`;
     if (bookedOccurrences.value.has(occurrence)) return;
+    const type: RecordType = rule.kind === "收入" ? 1 : rule.kind === "转账" ? 2 : 0;
     openRecordModal({
-      type: rule.kind === "收入" ? 1 : 0, book: rule.book ?? currentBook.value, date, occurrence,
-      category: rule.category, name: rule.name, amount: rule.amount, currency: getAccountCurrency(rule.account),
-      account: rule.account, requirePresetAccount: true, icon: rule.iconSvg, remark: "周期账单手动入账",
+      type,
+      book: rule.book ?? currentBook.value,
+      date,
+      occurrence,
+      category: rule.category,
+      name: rule.name,
+      amount: rule.amount,
+      currency: getAccountCurrency(rule.account),
+      account: rule.account,
+      ...(type === 2 && rule.toAccount ? { toAccount: rule.toAccount } : {}),
+      requirePresetAccount: true,
+      icon: rule.iconSvg,
+      remark: type === 2 ? "周期转账手动入账" : "周期账单手动入账",
     });
   }
 
   function openTransactionEdit(tx: LedgerTransaction) {
     if (tx.balanceAdjustment === "balance-only") return;
-    const originalCurrency = tx.originalCurrency ?? tx.currency ?? "CNY";
-    openRecordModal({ ...tx, editId: tx.id, amount: tx.originalAmount ?? tx.amount,
+    let originalCurrency = tx.originalCurrency ?? tx.currency ?? "CNY";
+    let amount = tx.originalAmount ?? tx.amount;
+    // 旧版同币种转账可能把金额折算成了主货币，打开编辑时按转出账户币种还原一次。
+    if (tx.type === 2 && !tx.transferExchange) {
+      const accountCurrency = getAccountCurrency(tx.account);
+      if (accountCurrency !== originalCurrency) {
+        const source = [...accounts.value, ...debtAccounts.value].find(account => account.name === tx.account);
+        const booked = source ? tx.balanceEffects?.find(effect => effect.accountId === source.id) : undefined;
+        const converted = booked
+          ? Math.abs(booked.cents) / 100
+          : convertAmount(tx.amount, tx.currency ?? "CNY", accountCurrency);
+        if (Number.isFinite(converted) && converted > 0) {
+          amount = Number(converted.toFixed(2));
+          originalCurrency = accountCurrency;
+        }
+      }
+    }
+    openRecordModal({ ...tx, editId: tx.id, amount,
       currency: originalCurrency, requirePresetAccount: true, subCategory: tx.subCategory ?? "" });
   }
 
@@ -1833,8 +2305,8 @@ export const useLedgerStore = defineStore("ledger", () => {
       const received = transferCreditCents(tx.amount, exchange);
       if (sent / 100 !== tx.amount || !Number.isSafeInteger(received) || received <= 0 || received > 1e14) return;
       return [
-        { accountId: source.id, cents: sent * (source.category === "信用账户" ? 1 : -1) },
-        { accountId: target.id, cents: received * (target.category === "信用账户" ? -1 : 1) },
+        { accountId: source.id, cents: sent * (isDebtAccount(source) ? 1 : -1) },
+        { accountId: target.id, cents: received * (isDebtAccount(target) ? -1 : 1) },
       ];
     }
 
@@ -1844,7 +2316,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     const historical = previous && (previous.currency ?? "CNY") === entryCurrency &&
       (previous.originalCurrency ?? previous.currency ?? "CNY") === originalCurrency ? previous : undefined;
     function effectFor(account: AssetAccount | DebtAccount, direction: number): BalanceEffect {
-      const sign = direction * (account.category === "信用账户" ? -1 : 1);
+      const sign = direction * (isDebtAccount(account) ? -1 : 1);
       const prior = historical?.balanceEffects?.find(effect => effect.accountId === account.id);
       if (historical && prior && prior.cents && historical.amount === tx.amount &&
           (historical.originalAmount ?? historical.amount) === originalAmount) {
@@ -1872,9 +2344,21 @@ export const useLedgerStore = defineStore("ledger", () => {
     const previous = editId ? transactions.value.find(tx => tx.id === editId) : undefined;
     if (editId && !previous) return false;
 
+    // 旧流水从未参与账户余额计算（没有 balanceEffects），编辑或删除时不能再按当前汇率反推余额，
+    // 否则会把一笔历史记录凭空变成余额增减。余额需要修正时应使用「余额校准」。
+    const legacyRecord = Boolean(previous && !previous.balanceEffects?.length && !payload?.balanceAdjustment);
     const newTx: LedgerTransaction | undefined = payload && {
       ...payload, id: editId ?? `tx-${crypto.randomUUID()}`, book: payload.book ?? previous?.book ?? currentBook.value,
       currency: payload.currency ?? baseCurrency.value, occurrence: previous?.occurrence ?? payload.occurrence,
+      excludeFromReports: payload.excludeFromReports === undefined
+        ? previous?.excludeFromReports
+        : (payload.excludeFromReports ? true : undefined),
+      reimbursable: payload.type === 0
+        ? (payload.reimbursable === undefined ? previous?.reimbursable : (payload.reimbursable ? true : undefined))
+        : undefined,
+      reimbursementOf: payload.type === 1 ? (payload.reimbursementOf ?? previous?.reimbursementOf) : undefined,
+      refundOf: payload.type === 1 ? (payload.refundOf ?? previous?.refundOf) : undefined,
+      settledSourceAmount: payload.type === 1 ? (payload.settledSourceAmount ?? previous?.settledSourceAmount) : undefined,
     };
     if (newTx && !newTx.balanceAdjustment && !newTx.transferExchange && newTx.exchangeRate !== undefined && newTx.originalAmount !== undefined) {
       const unchangedQuote = previous && previous.originalAmount === newTx.originalAmount &&
@@ -1884,6 +2368,21 @@ export const useLedgerStore = defineStore("ledger", () => {
         newTx.originalAmount, newTx.exchangeRate, currencyUnitCents(newTx.currency ?? "CNY")
       ) / 100;
       if (!Number.isFinite(newTx.amount) || newTx.amount <= 0 || newTx.amount > 1e12) return false;
+    }
+    if (legacyRecord && newTx) newTx.balanceEffects = undefined;
+    if (newTx?.occurrence) {
+      const separator = newTx.occurrence.lastIndexOf("/");
+      if (separator <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(newTx.date)) return false;
+      const ruleId = newTx.occurrence.slice(0, separator);
+      const matchedRule = periodicRules.value.find(item => item.id === ruleId);
+      const nextKey = matchedRule
+        ? occurrenceKeyForDate(matchedRule, newTx.date)
+        : (previous && previous.date === newTx.date ? newTx.occurrence.slice(separator + 1) : newTx.date.slice(0, 7));
+      const nextOccurrence = `${ruleId}/${nextKey}`;
+      if (nextOccurrence !== newTx.occurrence) {
+        if (transactions.value.some(tx => tx.id !== editId && tx.occurrence === nextOccurrence)) return false;
+        newTx.occurrence = nextOccurrence;
+      }
     }
     if (newTx?.occurrence && transactions.value.some(tx => tx.id !== editId && tx.occurrence === newTx.occurrence)) return false;
     const sameAmounts = previous && newTx && previous.type === newTx.type && previous.account === newTx.account &&
@@ -1910,7 +2409,7 @@ export const useLedgerStore = defineStore("ledger", () => {
       : newTx ? [newTx, ...before] : before;
     after.sort(byDate);
 
-    if (!sameAmounts) {
+    if (!legacyRecord && !sameAmounts) {
       const removed = previous ? previous.balanceEffects ?? transactionEffects(previous) : [];
       const added = newTx ? (newTx.balanceAdjustment ? newTx.balanceEffects : transactionEffects(newTx, previous)) : [];
       if (!removed || !added || added.some(effect => !effect.cents)) return false;
@@ -1936,6 +2435,19 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (!newTx && previous?.occurrence && !skippedOccurrences.value.includes(previous.occurrence)) {
       skippedOccurrences.value.push(previous.occurrence);
     }
+    // 若删除了原支出，解除关联退款/报销收入的悬挂外键引用，保留真实资金入账流水。
+    if (!newTx && previous) {
+      for (const tx of after) {
+        if (tx.refundOf === previous.id) {
+          tx.refundOf = undefined;
+          tx.settledSourceAmount = undefined;
+        }
+        if (tx.reimbursementOf === previous.id) {
+          tx.reimbursementOf = undefined;
+          tx.settledSourceAmount = undefined;
+        }
+      }
+    }
     transactions.value = after;
     return true;
   }
@@ -1948,6 +2460,353 @@ export const useLedgerStore = defineStore("ledger", () => {
     return changeTransaction(undefined, id);
   }
 
+  /* ── 退款 / 返现与报销闭环 ── */
+  function linkedSettledAmount(link: LedgerTransaction, source: LedgerTransaction) {
+    if (link.settledSourceAmount !== undefined && link.settledSourceAmount > 0) {
+      return link.settledSourceAmount;
+    }
+    const sourceCurrency = source.currency ?? "CNY";
+    const linkCurrency = link.currency ?? "CNY";
+    if (sourceCurrency === linkCurrency) return link.amount;
+    const converted = convertAmount(link.amount, linkCurrency, sourceCurrency);
+    return Number.isFinite(converted) ? Number(converted.toFixed(2)) : 0;
+  }
+
+  function getLinkedRefunds(sourceId: string) {
+    return transactions.value.filter((tx) => tx.type === 1 && tx.refundOf === sourceId);
+  }
+
+  function getLinkedReimbursements(sourceId: string) {
+    return transactions.value.filter((tx) => tx.type === 1 && tx.reimbursementOf === sourceId);
+  }
+
+  function getRefundedAmount(source: LedgerTransaction) {
+    const sumCents = getLinkedRefunds(source.id).reduce(
+      (sum, item) => sum + toAccountCents(linkedSettledAmount(item, source)),
+      0
+    );
+    return Number((sumCents / 100).toFixed(2));
+  }
+
+  function getReimbursedAmount(source: LedgerTransaction) {
+    const sumCents = getLinkedReimbursements(source.id).reduce(
+      (sum, item) => sum + toAccountCents(linkedSettledAmount(item, source)),
+      0
+    );
+    return Number((sumCents / 100).toFixed(2));
+  }
+
+  function getReimbursementStatus(source: LedgerTransaction): "none" | "pending" | "partial" | "completed" {
+    if (source.type !== 0 || !source.reimbursable) return "none";
+    const reimbursed = getReimbursedAmount(source);
+    if (reimbursed <= 0) return "pending";
+    if (reimbursed + 0.005 >= source.amount) return "completed";
+    return "partial";
+  }
+
+  const reimbursableItems = computed(() =>
+    transactions.value
+      .filter((tx) => tx.type === 0 && tx.reimbursable)
+      .map((tx) => {
+        const linked = getLinkedReimbursements(tx.id);
+        const reimbursed = getReimbursedAmount(tx);
+        const remaining = Math.max(0, Number((tx.amount - reimbursed).toFixed(2)));
+        const status = getReimbursementStatus(tx);
+        const latestReimbursedAt = linked
+          .map((item) => item.date)
+          .sort((a, b) => b.localeCompare(a))[0];
+        return {
+          tx,
+          linked,
+          reimbursed,
+          remaining,
+          status,
+          latestReimbursedAt,
+        };
+      })
+      .sort((a, b) => b.tx.date.localeCompare(a.tx.date))
+  );
+
+  const pendingReimbursements = computed(() =>
+    reimbursableItems.value.filter((item) => item.status === "pending" || item.status === "partial")
+  );
+
+  const completedReimbursements = computed(() =>
+    reimbursableItems.value.filter((item) => item.status === "completed")
+  );
+
+  const pendingReimbursementTotal = computed(() =>
+    Number(
+      pendingReimbursements.value
+        .reduce((sum, item) => {
+          const converted = convertAmount(item.remaining, item.tx.currency ?? "CNY", baseCurrency.value);
+          return Number.isFinite(converted) ? sum + converted : sum;
+        }, 0)
+        .toFixed(2)
+    )
+  );
+
+  const reimbursedThisMonthTotal = computed(() =>
+    Number(
+      transactions.value
+        .filter((tx) => tx.type === 1 && tx.reimbursementOf && tx.date.startsWith(currentMonth.value))
+        .reduce((sum, tx) => sum + reportAmount(tx), 0)
+        .toFixed(2)
+    )
+  );
+
+  const reimbursedAllTimeTotal = computed(() =>
+    Number(
+      transactions.value
+        .filter((tx) => tx.type === 1 && tx.reimbursementOf)
+        .reduce((sum, tx) => sum + reportAmount(tx), 0)
+        .toFixed(2)
+    )
+  );
+
+  function resolveBookIncomeCategory(bookName: string, preferredNames: string[], fallbackCategory: string, fallbackSub: string) {
+    const incomeCats = getCategoriesForBook(bookName).filter((c) => c.type === 1);
+    for (const name of preferredNames) {
+      const parent = incomeCats.find((c) => c.name === name);
+      if (parent) return { category: parent.name, subCategory: parent.subCategories[0]?.name ?? fallbackSub, icon: parent.icon };
+      for (const cat of incomeCats) {
+        const sub = cat.subCategories.find((s) => s.name === name);
+        if (sub) return { category: cat.name, subCategory: sub.name, icon: sub.icon || cat.icon };
+      }
+    }
+    const first = incomeCats[0];
+    return {
+      category: first?.name ?? fallbackCategory,
+      subCategory: fallbackSub,
+      icon: first?.icon ?? "#icon-duizhangdan",
+    };
+  }
+
+  function recordRefund(
+    sourceId: string,
+    payload: {
+      accountName: string;
+      amount: number;
+      date?: string;
+      remark?: string;
+      settledSourceAmount?: number;
+    }
+  ) {
+    const source = transactions.value.find((tx) => tx.id === sourceId && tx.type === 0);
+    if (!source) return false;
+    const targetAccount = [...accounts.value, ...debtAccounts.value].find((a) => a.name === payload.accountName);
+    if (!targetAccount) return false;
+    const cleanAmount = Number(payload.amount);
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0 || cleanAmount > 1e12) return false;
+
+    const targetCurrency = targetAccount.currency;
+    const sourceCurrency = source.currency ?? "CNY";
+    const settled = payload.settledSourceAmount !== undefined && payload.settledSourceAmount > 0
+      ? Number(payload.settledSourceAmount.toFixed(2))
+      : targetCurrency === sourceCurrency
+        ? Number(cleanAmount.toFixed(2))
+        : Number(convertAmount(cleanAmount, targetCurrency, sourceCurrency).toFixed(2));
+    const bookName = source.book || currentBook.value;
+    const catMeta = resolveBookIncomeCategory(bookName, ["退款返现", "补贴报销", "其他收入", "奖金"], "退款返现", "商品退款");
+
+    return changeTransaction({
+      book: bookName,
+      date: payload.date || today.value,
+      type: 1,
+      category: catMeta.category,
+      subCategory: "退款返现",
+      name: `退款 · ${source.name}`,
+      remark: payload.remark?.trim() || `关联原支出「${source.name}」（${source.date}）`,
+      account: targetAccount.name,
+      amount: Number(cleanAmount.toFixed(2)),
+      currency: targetCurrency,
+      originalAmount: Number(cleanAmount.toFixed(2)),
+      originalCurrency: targetCurrency,
+      refundOf: source.id,
+      ...(Number.isFinite(settled) && settled > 0 ? { settledSourceAmount: settled } : {}),
+      icon: source.icon || catMeta.icon,
+    });
+  }
+
+  function recordReimbursement(
+    sourceIds: string[],
+    payload: {
+      accountName: string;
+      date?: string;
+      remark?: string;
+      customAmounts?: Record<string, number>;
+    }
+  ) {
+    const targetAccount = [...accounts.value, ...debtAccounts.value].find((a) => a.name === payload.accountName);
+    if (!targetAccount || !sourceIds.length) return 0;
+    const targetCurrency = targetAccount.currency;
+    let created = 0;
+
+    for (const sourceId of sourceIds) {
+      const source = transactions.value.find((tx) => tx.id === sourceId && tx.type === 0 && tx.reimbursable);
+      if (!source) continue;
+      const sourceCurrency = source.currency ?? "CNY";
+      const remainingSource = Math.max(0, Number((source.amount - getReimbursedAmount(source)).toFixed(2)));
+      if (remainingSource <= 0) continue;
+
+      const custom = payload.customAmounts?.[sourceId];
+      let targetAmount: number;
+      let settledSource: number;
+      if (custom !== undefined && Number.isFinite(custom) && custom > 0) {
+        targetAmount = Number(custom.toFixed(2));
+        settledSource = targetCurrency === sourceCurrency
+          ? targetAmount
+          : Number(convertAmount(targetAmount, targetCurrency, sourceCurrency).toFixed(2));
+      } else if (targetCurrency === sourceCurrency) {
+        targetAmount = remainingSource;
+        settledSource = remainingSource;
+      } else {
+        const converted = convertAmount(remainingSource, sourceCurrency, targetCurrency);
+        if (!Number.isFinite(converted) || converted <= 0) continue;
+        targetAmount = Number(converted.toFixed(2));
+        settledSource = remainingSource;
+      }
+      if (!Number.isFinite(targetAmount) || targetAmount <= 0) continue;
+
+      const bookName = source.book || currentBook.value;
+      const catMeta = resolveBookIncomeCategory(bookName, ["补贴报销", "报销入账", "奖金", "其他收入"], "报销入账", "补贴报销");
+      const ok = changeTransaction({
+        book: bookName,
+        date: payload.date || today.value,
+        type: 1,
+        category: catMeta.category,
+        subCategory: "补贴报销",
+        name: `报销 · ${source.name}`,
+        remark: payload.remark?.trim() || `报销原支出「${source.name}」（${source.date}）`,
+        account: targetAccount.name,
+        amount: targetAmount,
+        currency: targetCurrency,
+        originalAmount: targetAmount,
+        originalCurrency: targetCurrency,
+        reimbursementOf: source.id,
+        ...(Number.isFinite(settledSource) && settledSource > 0 ? { settledSourceAmount: settledSource } : {}),
+        icon: catMeta.icon,
+      });
+      if (ok) created++;
+    }
+    return created;
+  }
+
+  function toggleTransactionReimbursable(txId: string, next?: boolean) {
+    const target = transactions.value.find((tx) => tx.id === txId && tx.type === 0);
+    if (!target) return false;
+    target.reimbursable = next === undefined ? !target.reimbursable : next;
+    return true;
+  }
+
+  /* ── 批量流水操作 ── */
+  function batchUpdateTransactions(
+    ids: string[],
+    patch: {
+      book?: string;
+      category?: string;
+      subCategory?: string;
+      targetType?: 0 | 1;
+      addTag?: string;
+      removeTag?: string;
+      excludeFromReports?: boolean;
+    }
+  ) {
+    if (!ids.length) return 0;
+    const idSet = new Set(ids);
+    let updated = 0;
+    for (const tx of transactions.value) {
+      if (!idSet.has(tx.id) || tx.balanceAdjustment === "balance-only") continue;
+      let changed = false;
+      if (patch.book && bookList.value.some((b) => b.name === patch.book) && tx.book !== patch.book) {
+        tx.book = patch.book;
+        changed = true;
+      }
+      if (patch.category && (tx.type === 0 || tx.type === 1) && (patch.targetType === undefined || tx.type === patch.targetType)) {
+        tx.category = patch.category;
+        if (patch.subCategory !== undefined) tx.subCategory = patch.subCategory;
+        const catMeta = getCategoriesForBook(tx.book || currentBook.value).find(
+          (c) => c.type === tx.type && c.name === patch.category
+        );
+        if (catMeta) tx.icon = catMeta.icon;
+        changed = true;
+      }
+      if (patch.addTag && tags.value.some((t) => t.name === patch.addTag)) {
+        const list = tx.tags ? [...tx.tags] : [];
+        if (!list.includes(patch.addTag)) {
+          list.push(patch.addTag);
+          tx.tags = list;
+          changed = true;
+        }
+      }
+      if (patch.removeTag && tx.tags?.includes(patch.removeTag)) {
+        tx.tags = tx.tags.filter((t) => t !== patch.removeTag);
+        changed = true;
+      }
+      if (patch.excludeFromReports !== undefined && (tx.type === 0 || tx.type === 1)) {
+        tx.excludeFromReports = patch.excludeFromReports;
+        changed = true;
+      }
+      if (changed) updated++;
+    }
+    return updated;
+  }
+
+  function batchDeleteTransactions(ids: string[]) {
+    let deleted = 0;
+    for (const id of ids) {
+      if (deleteTransaction(id)) deleted++;
+    }
+    return deleted;
+  }
+
+  /* ── 自定义快捷记账模板管理 ── */
+  function addTemplate(payload: Omit<QuickTemplate, "id">) {
+    const label = payload.label.trim();
+    const name = payload.name.trim() || label;
+    if (!label || !Number.isFinite(payload.amount) || payload.amount <= 0 || !payload.account) return false;
+    templates.value.push({
+      ...payload,
+      id: `tpl-${crypto.randomUUID()}`,
+      label,
+      name,
+      amount: Number(payload.amount.toFixed(2)),
+    });
+    return true;
+  }
+
+  function updateTemplate(id: string, payload: Omit<QuickTemplate, "id">) {
+    const idx = templates.value.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    const label = payload.label.trim();
+    const name = payload.name.trim() || label;
+    if (!label || !Number.isFinite(payload.amount) || payload.amount <= 0 || !payload.account) return false;
+    templates.value[idx] = {
+      ...payload,
+      id,
+      label,
+      name,
+      amount: Number(payload.amount.toFixed(2)),
+    };
+    return true;
+  }
+
+  function deleteTemplate(id: string) {
+    const idx = templates.value.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    templates.value.splice(idx, 1);
+    return true;
+  }
+
+  function moveTemplate(id: string, direction: -1 | 1) {
+    const idx = templates.value.findIndex((item) => item.id === id);
+    const target = idx + direction;
+    if (idx === -1 || target < 0 || target >= templates.value.length) return false;
+    const [item] = templates.value.splice(idx, 1);
+    templates.value.splice(target, 0, item);
+    return true;
+  }
+
   function calibrateBalance(accountId: string, target: number, includeInCashFlow: boolean) {
     if (!walletReady.value || savingWallet.value || resettingWallet.value || walletError.value) return false;
     const account = [...accounts.value, ...debtAccounts.value].find(item => item.id === accountId);
@@ -1957,18 +2816,21 @@ export const useLedgerStore = defineStore("ledger", () => {
     const cents = targetCents - Math.round(account.balance * 100);
     const originalAmount = Math.abs(cents) / 100;
     if (!cents || originalAmount > 1e12) return false;
-    const type = (account.category === "信用账户" ? cents < 0 : cents > 0) ? 1 : 0;
-    const currency = includeInCashFlow ? baseCurrency.value : account.currency;
+    const debtSide = isDebtAccount(account);
+    const type = (debtSide ? cents < 0 : cents > 0) ? 1 : 0;
+    // 负债账户的余额校准只修正欠款，不能把「还款」记成收入；需要计入收支时请用普通流水。
+    const inReports = includeInCashFlow && !debtSide;
+    const currency = inReports ? baseCurrency.value : account.currency;
     const rate = convertAmount(1, account.currency, currency);
-    const amount = includeInCashFlow ? convertToAccountCents(originalAmount, rate, currencyUnitCents(currency)) / 100 : originalAmount;
+    const amount = inReports ? convertToAccountCents(originalAmount, rate, currencyUnitCents(currency)) / 100 : originalAmount;
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) return false;
 
     return changeTransaction({
-      name: "余额校准", category: includeInCashFlow ? "未分类" : "余额校准",
+      name: "余额校准", category: inReports ? "未分类" : "余额校准",
       date: walletToday(), account: account.name, type, icon: "#icon-duizhangdan", remark: "",
       amount, currency, originalAmount, originalCurrency: account.currency,
       exchangeRate: currency === account.currency ? undefined : rate,
-      balanceAdjustment: includeInCashFlow ? "cash-flow" : "balance-only",
+      balanceAdjustment: inReports ? "cash-flow" : "balance-only",
       balanceEffects: [{ accountId, cents }],
     });
   }
@@ -1999,6 +2861,11 @@ export const useLedgerStore = defineStore("ledger", () => {
       currency: payload.currency || baseCurrency.value,
     });
     categoryByBook.value[cleanName] = cloneCategoryList(categoryMetaList);
+    budgetsByBook.value[cleanName] = {
+      monthly: 0,
+      rollover: false,
+      categories: Object.assign(Object.create(null), {}),
+    };
     return true;
   }
 
@@ -2017,12 +2884,17 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (cleanName !== oldName) {
       categoryByBook.value[cleanName] = getCategoriesForBook(oldName);
       delete categoryByBook.value[oldName];
+      if (Object.hasOwn(budgetsByBook.value, oldName)) {
+        budgetsByBook.value[cleanName] = budgetsByBook.value[oldName];
+        delete budgetsByBook.value[oldName];
+      }
       for (const tx of transactions.value) {
         if ((tx.book || "默认账本") === oldName) {
           tx.book = cleanName;
         }
       }
       for (const rule of periodicRules.value) if (rule.book === oldName) rule.book = cleanName;
+      for (const tpl of templates.value) if (tpl.book === oldName) tpl.book = cleanName;
       if (currentBook.value === oldName) {
         currentBook.value = cleanName;
       }
@@ -2044,6 +2916,10 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (idx === -1) return false;
     bookList.value.splice(idx, 1);
     delete categoryByBook.value[name];
+    delete budgetsByBook.value[name];
+    for (const tpl of templates.value) {
+      if (tpl.book === name) tpl.book = undefined;
+    }
     if (currentBook.value === name) {
       currentBook.value = bookList.value[0].name;
     }
@@ -2092,10 +2968,21 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (payload.icon) target.icon = payload.icon;
 
     if (cleanName !== oldName || payload.icon) {
+      const bookBudget = budgetsByBook.value[bookName];
+      if (cleanName !== oldName && bookBudget && Object.hasOwn(bookBudget.categories, oldName)) {
+        bookBudget.categories[cleanName] = bookBudget.categories[oldName];
+        delete bookBudget.categories[oldName];
+      }
       for (const rule of periodicRules.value) {
         if ((rule.book ?? currentBook.value) === bookName && rule.category === oldName && (rule.kind === "收入" ? 1 : 0) === type) {
           rule.category = cleanName;
           if (payload.icon) rule.iconSvg = payload.icon;
+        }
+      }
+      for (const tpl of templates.value) {
+        if ((!tpl.book || tpl.book === bookName) && tpl.type === type && tpl.category === oldName) {
+          tpl.category = cleanName;
+          if (payload.icon) tpl.icon = payload.icon;
         }
       }
       for (const tx of transactions.value) {
@@ -2114,7 +3001,13 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (sameTypeCount <= 1) return false;
     const idx = list.findIndex((c) => c.type === type && c.name === categoryName);
     if (idx === -1) return false;
+    // 仍有流水引用时不能删除，避免历史流水出现无法选择、无法编辑的分类。
+    if (transactions.value.some(tx => (tx.book || "默认账本") === bookName && tx.type === type && tx.category === categoryName)) {
+      return false;
+    }
     list.splice(idx, 1);
+    const bookBudget = budgetsByBook.value[bookName];
+    if (bookBudget) delete bookBudget.categories[categoryName];
     return true;
   }
 
@@ -2156,7 +3049,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     target.name = cleanSub;
     if (payload.icon) target.icon = payload.icon;
 
-    if (bookName === currentBook.value && (cleanSub !== oldSub || payload.icon)) {
+    if (cleanSub !== oldSub || payload.icon) {
       for (const tx of transactions.value) {
         if ((tx.book || "默认账本") === bookName && tx.type === type && tx.category === parentName && tx.subCategory === oldSub) {
           tx.subCategory = cleanSub;
@@ -2174,14 +3067,16 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (!parent || parent.subCategories.length <= 1) return false;
     const idx = parent.subCategories.findIndex((s) => s.name === subName);
     if (idx === -1) return false;
+    if (transactions.value.some(tx => (tx.book || "默认账本") === bookName && tx.type === type &&
+      tx.category === parentName && tx.subCategory === subName)) return false;
     parent.subCategories.splice(idx, 1);
     return true;
   }
 
   /* ── 汇率管理 ── */
   function updateExchangeRate(code: CurrencyCode, rateToCny: number) {
-    if (code === "CNY" || !Number.isFinite(rateToCny) || rateToCny <= 0 || rateToCny > 1e6) return false;
-    if (!exchangeRates.value.some((item) => item.code === code)) return false;
+    if (code === "CNY" || !/^[A-Z]{3}$/.test(code) ||
+      !Number.isFinite(rateToCny) || rateToCny <= 0 || rateToCny > 1e6) return false;
     rateOverrides.value[code] = { rateToCny, updatedAt: new Date().toISOString() };
     return true;
   }
@@ -2205,6 +3100,9 @@ export const useLedgerStore = defineStore("ledger", () => {
     if (account.currency === currency) return "";
     if (transactions.value.some(tx => [tx.account, tx.toAccount, tx.debtAccount].includes(account.name))) {
       return "该账户已有流水。更换币种请使用另一个币种账户并记一笔转账。";
+    }
+    if (periodicRules.value.some(rule => rule.account === account.name || rule.toAccount === account.name)) {
+      return "该账户已绑定周期规则，请先调整或删除相关规则。";
     }
     if (account.category === "信用账户" && (account.billing?.statements.length || account.billing?.installments.length)) {
       return "该账户已有账单或分期，暂不能更换币种。";
@@ -2232,9 +3130,11 @@ export const useLedgerStore = defineStore("ledger", () => {
       remark?: string;
       currency: CurrencyCode;
       path?: string;
-      type?: AssetAccount["type"];
-      category?: AssetAccount["category"];
+      type?: AssetAccount["type"] | DebtAccount["type"];
+      category?: AssetAccount["category"] | DebtAccount["category"];
       repayDay?: number;
+      creditLimit?: number;
+      dueDate?: string;
     }
   ) {
     const cleanName = payload.name.trim();
@@ -2249,19 +3149,40 @@ export const useLedgerStore = defineStore("ledger", () => {
     const oldName = target.name;
     target.name = cleanName;
     if (payload.remark !== undefined) {
-      target.remark = payload.remark.trim() || target.remark;
+      target.remark = payload.remark.trim();
     }
     target.currency = payload.currency;
     if (payload.path) {
       target.path = payload.path;
     }
-    if (target.category === "信用账户" && target.repayDay !== payload.repayDay) {
-      target.repayDay = payload.repayDay;
-      target.repayTrackedOn = payload.repayDay ? today.value : undefined;
+    if (group === "debt") {
+      const debt = target as DebtAccount;
+      if (debt.category === "信用账户") {
+        if (debt.repayDay !== payload.repayDay) {
+          debt.repayDay = payload.repayDay;
+          debt.repayTrackedOn = payload.repayDay ? today.value : undefined;
+        }
+        if (payload.creditLimit !== undefined) {
+          debt.creditLimit = payload.creditLimit > 0 ? Number(payload.creditLimit.toFixed(2)) : undefined;
+        }
+      } else {
+        if (payload.type === "借入" || payload.type === "应付款") {
+          debt.type = payload.type;
+        }
+        if (payload.dueDate !== undefined) {
+          debt.dueDate = payload.dueDate || undefined;
+        }
+      }
     }
-    if (group === "asset" && "type" in target) {
-      if (payload.category) target.category = payload.category;
-      if (payload.type) target.type = payload.type;
+    if (group === "asset") {
+      const asset = target as AssetAccount;
+      if (payload.category && payload.category !== "信用账户") asset.category = payload.category;
+      if (payload.type && payload.type !== "信用负债" && payload.type !== "借入" && payload.type !== "应付款") {
+        asset.type = payload.type;
+      }
+      if (payload.dueDate !== undefined) {
+        asset.dueDate = payload.dueDate || undefined;
+      }
     }
 
     if (cleanName !== oldName) {
@@ -2272,6 +3193,16 @@ export const useLedgerStore = defineStore("ledger", () => {
       }
       for (const rule of periodicRules.value) {
         if (rule.account === oldName) rule.account = cleanName;
+        if (rule.toAccount === oldName) rule.toAccount = cleanName;
+      }
+      for (const tpl of templates.value) {
+        if (tpl.account === oldName) tpl.account = cleanName;
+        if (tpl.toAccount === oldName) tpl.toAccount = cleanName;
+        if (tpl.debtAccount === oldName) tpl.debtAccount = cleanName;
+      }
+      for (const reminder of reminders.value) {
+        if (reminder.creditAccount === oldName) reminder.creditAccount = cleanName;
+        if (reminder.bank === oldName) reminder.bank = cleanName;
       }
     }
     return true;
@@ -2282,11 +3213,13 @@ export const useLedgerStore = defineStore("ledger", () => {
     category?: AccountCategory;
     name: string;
     remark?: string;
-    type?: AssetAccount["type"];
+    type?: AssetAccount["type"] | DebtAccount["type"];
     path?: string;
     currency: CurrencyCode;
     balance?: number;
     repayDay?: number;
+    creditLimit?: number;
+    dueDate?: string;
   }) {
     const cleanName = payload.name.trim();
     if (!cleanName) return false;
@@ -2298,30 +3231,50 @@ export const useLedgerStore = defineStore("ledger", () => {
 
     if (payload.group === "asset") {
       const cat: AssetAccount["category"] =
-        payload.category === "充值账户" || payload.category === "理财账户"
+        payload.category === "充值账户" || payload.category === "理财账户" || payload.category === "应收应付"
           ? payload.category
           : "资金账户";
+      const receivableSet = new Set<AssetAccount["type"]>(["借出", "押金", "代垫", "应收款"]);
       const resolvedType: AssetAccount["type"] =
-        cat === "充值账户" ? "充值账户" : cat === "理财账户" ? "理财账户" : payload.type || "储蓄卡";
+        cat === "应收应付"
+          ? (payload.type && receivableSet.has(payload.type as AssetAccount["type"]) ? (payload.type as ReceivableAccountType) : "借出")
+          : cat === "充值账户"
+            ? "充值账户"
+            : cat === "理财账户"
+              ? "理财账户"
+              : (payload.type === "电子钱包" ? "电子钱包" : "储蓄卡");
+      const defaultPath = cat === "应收应付"
+        ? (resolvedType === "押金" ? "#acc-deposit-shield" : resolvedType === "代垫" ? "#acc-reimburse" : "#acc-person")
+        : "#icon-chongqianbao";
       accounts.value.push({
         id: `acc-${crypto.randomUUID()}`,
         name: cleanName,
-        remark: payload.remark?.trim() || `${payload.currency} ${cat}`,
+        remark: payload.remark?.trim() || (cat === "应收应付" ? `${resolvedType}往来` : `${payload.currency} ${cat}`),
         type: resolvedType,
         category: cat,
-        path: payload.path || "#icon-chongqianbao",
+        path: payload.path || defaultPath,
         balance: safeBalance,
         currency: payload.currency,
+        ...(payload.dueDate ? { dueDate: payload.dueDate } : {}),
       });
     } else {
+      const isPayable = payload.category === "应收应付";
+      const resolvedDebtType: DebtAccount["type"] = isPayable
+        ? (payload.type === "应付款" ? "应付款" : "借入")
+        : "信用负债";
+      const safeLimit = !isPayable && payload.creditLimit && Number.isFinite(payload.creditLimit) && payload.creditLimit > 0
+        ? Number(payload.creditLimit.toFixed(2))
+        : undefined;
       debtAccounts.value.push({
         id: `debt-${crypto.randomUUID()}`,
         name: cleanName,
-        remark: payload.remark?.trim() || `${payload.currency} 信用账户`,
-        category: "信用账户",
-        repayDay: payload.repayDay,
-        repayTrackedOn: payload.repayDay ? today.value : undefined,
-        path: payload.path || "#icon-duizhangdan",
+        remark: payload.remark?.trim() || (isPayable ? `${resolvedDebtType}往来` : `${payload.currency} 信用账户`),
+        category: isPayable ? "应收应付" : "信用账户",
+        type: resolvedDebtType,
+        ...(safeLimit !== undefined ? { creditLimit: safeLimit } : {}),
+        ...(!isPayable && payload.repayDay ? { repayDay: payload.repayDay, repayTrackedOn: today.value } : {}),
+        ...(isPayable && payload.dueDate ? { dueDate: payload.dueDate } : {}),
+        path: payload.path || (isPayable ? "#acc-person" : "#icon-duizhangdan"),
         balance: safeBalance,
         currency: payload.currency,
       });
@@ -2393,11 +3346,14 @@ export const useLedgerStore = defineStore("ledger", () => {
   ) {
     const allowedBooks = bookNames ? new Set(bookNames) : null;
     const tagMap = new Map<string, { amount: number; count: number }>();
+    let uniqueAmount = 0;
 
     for (const tx of reportTransactions.value) {
       if (tx.type !== targetType || !tx.tags?.length) continue;
       if (datePrefix && !tx.date.startsWith(datePrefix)) continue;
       if (allowedBooks && !allowedBooks.has(tx.book || "默认账本")) continue;
+      // 同一笔交易挂多个标签时，标签金额会分别计入各标签；总额按交易去重，避免「累计」虚增。
+      uniqueAmount += reportAmount(tx);
       for (const tagName of tx.tags) {
         const cur = tagMap.get(tagName) || { amount: 0, count: 0 };
         cur.amount += reportAmount(tx);
@@ -2406,8 +3362,8 @@ export const useLedgerStore = defineStore("ledger", () => {
       }
     }
 
-    const totalTaggedAmount = Array.from(tagMap.values()).reduce((s, v) => s + v.amount, 0) || 1;
     const metaMap = new Map(tags.value.map((t) => [t.name, t]));
+    const uniqueTotal = Number(uniqueAmount.toFixed(2));
 
     return Array.from(tagMap.entries())
       .map(([name, info]) => {
@@ -2417,18 +3373,37 @@ export const useLedgerStore = defineStore("ledger", () => {
           color: meta?.color || MONEY_COLORS.transfer,
           amount: Number(info.amount.toFixed(2)),
           count: info.count,
-          share: (info.amount / totalTaggedAmount) * 100,
+          uniqueAmount: uniqueTotal,
+          share: uniqueTotal > 0 ? (info.amount / uniqueTotal) * 100 : 0,
         };
       })
+      .filter((item) => item.amount > 0)
       .sort((a, b) => b.amount - a.amount);
   }
 
   return {
     accounts,
     debtAccounts,
+    isDebtAccount,
+    creditCardAccounts,
+    receivableAccounts,
+    payableAccounts,
     creditDebt,
+    creditCardDebt,
+    payableDebt,
+    totalReceivables,
+    totalCreditLimit,
+    totalCreditAvailable,
+    creditLimitUtilization,
     creditOverpayment,
+    budgetsByBook,
+    ensureBookBudget,
     monthlyBudget,
+    budgetRollover,
+    monthlyBudgetRollover,
+    effectiveMonthlyBudget,
+    getMonthRollover,
+    getBudgetHistory,
     bookList,
     currentBook,
     books,
@@ -2441,6 +3416,9 @@ export const useLedgerStore = defineStore("ledger", () => {
     billReminder,
     budgetReminder,
     desktopReminders,
+    privacyMode,
+    togglePrivacyMode,
+    maskText,
     exchangeRates,
     marketRates,
     ratesLoading,
@@ -2449,6 +3427,11 @@ export const useLedgerStore = defineStore("ledger", () => {
     currentMonth,
     showDemoTrends,
     categoryLimits,
+    templates,
+    addTemplate,
+    updateTemplate,
+    deleteTemplate,
+    moveTemplate,
     periodicRules,
     bookedOccurrences,
     currentReminders,
@@ -2465,6 +3448,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     resettingWallet,
     walletError,
     walletConflict,
+    lastSavedAt,
     loadWallet,
     saveWallet,
     resetWallet,
@@ -2486,6 +3470,7 @@ export const useLedgerStore = defineStore("ledger", () => {
     currentBookTransactions,
     reportTransactions,
     reportAmount,
+    hasMissingRate,
     transferReceivedAmount,
     reminders,
     totalAssets,
@@ -2501,6 +3486,8 @@ export const useLedgerStore = defineStore("ledger", () => {
     activeRemainingBudget,
     activeBudgetUsedPercent,
     activeSavingsRate,
+    activePeriodComparison,
+    getNetWorthHistory,
     categoryBreakdown,
     activeCategoryBreakdown,
     getCategoryHierarchy,
@@ -2517,6 +3504,22 @@ export const useLedgerStore = defineStore("ledger", () => {
     openTransactionEdit,
     openRuleOccurrence,
     deleteTransaction,
+    getLinkedRefunds,
+    getLinkedReimbursements,
+    getRefundedAmount,
+    getReimbursedAmount,
+    getReimbursementStatus,
+    reimbursableItems,
+    pendingReimbursements,
+    completedReimbursements,
+    pendingReimbursementTotal,
+    reimbursedThisMonthTotal,
+    reimbursedAllTimeTotal,
+    recordRefund,
+    recordReimbursement,
+    toggleTransactionReimbursable,
+    batchUpdateTransactions,
+    batchDeleteTransactions,
     calibrateBalance,
     toggleReminderPaid,
     toggleSelectedDate,

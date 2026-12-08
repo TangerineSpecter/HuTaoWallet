@@ -16,6 +16,7 @@ const categoryFilters: readonly ("全部" | AccountCategory)[] = [
   "信用账户",
   "充值账户",
   "理财账户",
+  "应收应付",
 ];
 const activeCategory = ref<(typeof categoryFilters)[number]>("全部");
 
@@ -48,7 +49,7 @@ function pickRowCurrency(kind: "asset" | "debt", id: string, code: CurrencyCode)
 }
 
 const baseSymbol = computed(
-  () => ledger.exchangeRates.find((r) => r.code === ledger.baseCurrency)?.symbol || "¥"
+  () => ledger.exchangeRates.find((r) => r.code === ledger.baseCurrency)?.symbol || ledger.baseCurrency
 );
 
 interface DisplayAccountItem {
@@ -63,11 +64,14 @@ interface DisplayAccountItem {
   balance: number;
   baseBalance: number;
   share: number;
+  creditLimit?: number;
+  dueDate?: string;
 }
 
 const allAccounts = computed<DisplayAccountItem[]>(() => [
   ...ledger.accounts.map((acc) => {
-    const baseBalance = ledger.convertAmount(acc.balance, acc.currency, ledger.baseCurrency);
+    const converted = ledger.convertAmount(acc.balance, acc.currency, ledger.baseCurrency);
+    const baseBalance = Number.isFinite(converted) ? converted : 0;
     return {
       id: acc.id,
       kind: "asset" as const,
@@ -79,22 +83,28 @@ const allAccounts = computed<DisplayAccountItem[]>(() => [
       currency: acc.currency,
       balance: acc.balance,
       baseBalance,
+      dueDate: acc.dueDate,
       share: ledger.totalAssets > 0 ? Math.round((baseBalance / ledger.totalAssets) * 100) : 0,
     };
   }),
-  ...ledger.debtAccounts.map((debt) => ({
-    id: debt.id,
-    kind: "debt" as const,
-    category: "信用账户" as const,
-    name: debt.name,
-    remark: debt.remark,
-    path: debt.path,
-    type: "信用负债",
-    currency: debt.currency,
-    balance: debt.balance,
-    baseBalance: ledger.convertAmount(debt.balance, debt.currency, ledger.baseCurrency),
-    share: 0,
-  })),
+  ...ledger.debtAccounts.map((debt) => {
+    const converted = ledger.convertAmount(debt.balance, debt.currency, ledger.baseCurrency);
+    return {
+      id: debt.id,
+      kind: "debt" as const,
+      category: debt.category,
+      name: debt.name,
+      remark: debt.remark,
+      path: debt.path,
+      type: debt.type || (debt.category === "信用账户" ? "信用负债" : "借入"),
+      currency: debt.currency,
+      balance: debt.balance,
+      baseBalance: Number.isFinite(converted) ? converted : 0,
+      creditLimit: debt.creditLimit,
+      dueDate: debt.dueDate,
+      share: 0,
+    };
+  }),
 ]);
 
 const calibrationId = ref("");
@@ -117,7 +127,8 @@ function openCalibration(id: string) {
 function saveCalibration() {
   const account = calibrationAccount.value;
   if (!account || !canCalibrate.value) return;
-  if (!ledger.calibrateBalance(account.id, Number(actualBalance.value), includeInCashFlow.value)) {
+  const includeInReports = account.kind === "asset" && includeInCashFlow.value;
+  if (!ledger.calibrateBalance(account.id, Number(actualBalance.value), includeInReports)) {
     calibrationError.value = "无法保存校准，请检查实际余额、差额及可用汇率。";
     return;
   }
@@ -154,6 +165,12 @@ const groupMetaConfig: {
     toneClass: "tone-invest",
     dotColor: "var(--ht-money-repay)",
   },
+  {
+    key: "应收应付",
+    desc: "个人借出、租房押金、代垫应收及借入应付往来",
+    toneClass: "tone-counterparty",
+    dotColor: "var(--ht-accent)",
+  },
 ];
 
 const accountGroups = computed(() =>
@@ -162,7 +179,9 @@ const accountGroups = computed(() =>
     .map((cfg) => {
       const items = allAccounts.value.filter((acc) => acc.category === cfg.key);
       const subtotal = Number(
-        items.reduce((sum, item) => sum + item.baseBalance, 0).toFixed(2)
+        items
+          .reduce((sum, item) => sum + (item.kind === "debt" ? -item.baseBalance : item.baseBalance), 0)
+          .toFixed(2)
       );
       return {
         ...cfg,
@@ -185,14 +204,18 @@ const debtRatio = computed(() => Math.max(0, 100 - assetRatio.value));
 
 const distribution = computed(() => {
   const total = ledger.totalAssets || 1;
-  const calcCatSum = (cat: "资金账户" | "充值账户" | "理财账户") =>
+  const calcCatSum = (cat: "资金账户" | "充值账户" | "理财账户" | "应收应付") =>
     ledger.accounts
       .filter((a) => a.category === cat)
-      .reduce((sum, a) => sum + ledger.convertAmount(a.balance, a.currency, ledger.baseCurrency), 0);
+      .reduce((sum, a) => {
+        const converted = ledger.convertAmount(a.balance, a.currency, ledger.baseCurrency);
+        return Number.isFinite(converted) ? sum + converted : sum;
+      }, 0);
 
   const cashSum = calcCatSum("资金账户");
   const investSum = calcCatSum("理财账户");
   const topupSum = calcCatSum("充值账户");
+  const recvSum = calcCatSum("应收应付");
 
   return [
     {
@@ -213,6 +236,12 @@ const distribution = computed(() => {
       share: (topupSum / total) * 100,
       color: "var(--ht-money-transfer)",
     },
+    ...(recvSum > 0 ? [{
+      name: "应收往来（借出/押金）",
+      balance: recvSum,
+      share: (recvSum / total) * 100,
+      color: "var(--ht-accent)",
+    }] : []),
     ...(ledger.creditOverpayment > 0 ? [{
       name: "信用账户溢缴款", balance: ledger.creditOverpayment,
       share: (ledger.creditOverpayment / total) * 100, color: "var(--ht-money-income)",
@@ -221,17 +250,43 @@ const distribution = computed(() => {
 });
 
 function splitAmount(value: number) {
+  if (ledger.privacyMode) return { int: "****", dec: "" };
   const fixed = Math.abs(value).toFixed(2);
   const [rawInt, dec] = fixed.split(".");
   return { int: Number(rawInt).toLocaleString("zh-CN"), dec };
 }
 
-function openTransferFrom(accountName: string) {
-  ledger.openRecordModal({ type: 2, account: accountName });
+function creditUsedPercent(account: DisplayAccountItem) {
+  if (!account.creditLimit || account.creditLimit <= 0) return 0;
+  return Math.min(100, Number(((Math.max(0, account.balance) / account.creditLimit) * 100).toFixed(1)));
+}
+
+function openTransferFrom(accountName: string, amount?: number) {
+  const defaultDest = ledger.accounts.find((a) => a.category === "资金账户" && a.name !== accountName)?.name;
+  ledger.openRecordModal({
+    type: 2,
+    account: accountName,
+    ...(defaultDest ? { toAccount: defaultDest } : {}),
+    ...(amount && amount > 0 ? { amount } : {}),
+  });
 }
 
 function openTopupTo(accountName: string) {
-  ledger.openRecordModal({ type: 2, toAccount: accountName });
+  const defaultSrc = ledger.accounts.find((a) => a.category === "资金账户" && a.name !== accountName)?.name;
+  ledger.openRecordModal({
+    type: 2,
+    ...(defaultSrc ? { account: defaultSrc } : {}),
+    toAccount: accountName,
+  });
+}
+
+function openBorrowMore(accountName: string) {
+  const defaultDest = ledger.accounts.find((a) => a.category === "资金账户")?.name;
+  ledger.openRecordModal({
+    type: 2,
+    account: accountName,
+    ...(defaultDest ? { toAccount: defaultDest } : {}),
+  });
 }
 
 function openRepayFor(account: DisplayAccountItem) {
@@ -272,7 +327,7 @@ onUnmounted(() => {
 <template>
   <WalletPage
     title="账户"
-    description="按资金账户、信用账户、充值账户与理财账户分组管理，支持独立主货币。"
+    description="按资金账户、信用账户、充值账户、理财账户与应收应付分组管理，支持独立主货币与授信额度。"
     :scope="`${ledger.currentBook} · 主货币 ${ledger.baseCurrency}`"
   >
     <template #actions>
@@ -300,9 +355,9 @@ onUnmounted(() => {
         <div>
           <div class="net-hero__label">当前净资产</div>
           <div class="net-hero__val tnum">
-            <span class="sym">{{ baseSymbol }}</span>
+            <span class="sym">{{ ledger.netWorth < 0 && !ledger.privacyMode ? "−" : "" }}{{ baseSymbol }}</span>
             <span class="int">{{ splitAmount(ledger.netWorth).int }}</span>
-            <span class="dec">.{{ splitAmount(ledger.netWorth).dec }}</span>
+            <span v-if="splitAmount(ledger.netWorth).dec" class="dec">.{{ splitAmount(ledger.netWorth).dec }}</span>
           </div>
         </div>
 
@@ -327,27 +382,38 @@ onUnmounted(() => {
           <dd class="ht-kpi-val ht-kpi-val--income tnum">
             {{ ledger.formatCurrency(ledger.totalAssets, ledger.baseCurrency) }}
           </dd>
-          <dd class="ht-kpi-sub tnum">{{ ledger.accounts.length }} 个资产 / 充值 / 理财账户</dd>
+          <dd class="ht-kpi-sub tnum">
+            含资金 / 理财 / 充值及应收 {{ ledger.formatCurrency(ledger.totalReceivables, ledger.baseCurrency) }}
+          </dd>
         </div>
 
         <div class="ht-kpi-cell">
           <dt class="ht-kpi-label">
             <span class="ht-kpi-dot ht-kpi-dot--expense" />
-            信用待还
+            总负债
           </dt>
           <dd class="ht-kpi-val ht-kpi-val--expense tnum">
             {{ ledger.formatCurrency(ledger.creditDebt, ledger.baseCurrency) }}
           </dd>
-          <dd class="ht-kpi-sub tnum">{{ ledger.debtAccounts.filter(d => d.balance > 0).length }} 笔信用待还账单</dd>
+          <dd class="ht-kpi-sub tnum">
+            信用待还 {{ ledger.formatCurrency(ledger.creditCardDebt, ledger.baseCurrency) }} · 应付 {{ ledger.formatCurrency(ledger.payableDebt, ledger.baseCurrency) }}
+          </dd>
         </div>
 
         <div class="ht-kpi-cell">
           <dt class="ht-kpi-label">
             <span class="ht-kpi-dot ht-kpi-dot--transfer" />
-            负债率
+            {{ ledger.totalCreditLimit > 0 ? "授信可用额度" : "负债率" }}
           </dt>
-          <dd class="ht-kpi-val tnum">{{ debtRatio.toFixed(1) }}%</dd>
-          <dd class="ht-kpi-sub">财务杠杆处于健康区间</dd>
+          <dd class="ht-kpi-val tnum">
+            {{ ledger.totalCreditLimit > 0 ? ledger.formatCurrency(ledger.totalCreditAvailable, ledger.baseCurrency) : `${debtRatio.toFixed(1)}%` }}
+          </dd>
+          <dd class="ht-kpi-sub tnum">
+            <template v-if="ledger.totalCreditLimit > 0">
+              总授信 {{ ledger.formatCurrency(ledger.totalCreditLimit, ledger.baseCurrency) }} · 已用 {{ ledger.creditLimitUtilization }}%
+            </template>
+            <template v-else>财务杠杆处于健康区间</template>
+          </dd>
         </div>
       </dl>
     </WalletPanel>
@@ -383,9 +449,20 @@ onUnmounted(() => {
                 <span class="acc-group-count tnum">{{ section.items.length }}</span>
                 <span class="acc-group-desc">{{ section.desc }}</span>
               </div>
-              <strong class="acc-group-subtotal tnum" :class="section.toneClass">
-                {{ ledger.formatCurrency(section.key === "信用账户" ? 0 - section.subtotal : section.subtotal, ledger.baseCurrency) }}
-              </strong>
+              <div class="acc-group-head__right">
+                <span v-if="section.key === '信用账户' && ledger.totalCreditLimit > 0" class="acc-group-meta tnum">
+                  总授信 {{ ledger.formatCurrency(ledger.totalCreditLimit, ledger.baseCurrency) }} · 可用 {{ ledger.formatCurrency(ledger.totalCreditAvailable, ledger.baseCurrency) }}
+                </span>
+                <span v-else-if="section.key === '应收应付'" class="acc-group-meta tnum">
+                  应收 {{ ledger.formatCurrency(ledger.totalReceivables, ledger.baseCurrency) }} · 应付 {{ ledger.formatCurrency(ledger.payableDebt, ledger.baseCurrency) }}
+                </span>
+                <strong
+                  class="acc-group-subtotal tnum"
+                  :class="section.key === '应收应付' ? (section.subtotal >= 0 ? 'tone-cash' : 'tone-credit') : section.toneClass"
+                >
+                  {{ ledger.formatCurrency(section.subtotal, ledger.baseCurrency) }}
+                </strong>
+              </div>
             </header>
 
             <ul v-if="section.items.length" class="ht-list">
@@ -393,14 +470,22 @@ onUnmounted(() => {
                 <div class="ht-row__identity">
                   <span
                     class="ht-icon-box"
-                    :class="account.category === '信用账户' ? 'ht-icon-box--expense' : ''"
+                    :class="account.kind === 'debt' ? 'ht-icon-box--expense' : account.category === '应收应付' ? 'ht-icon-box--income' : ''"
                   >
                     <AccountIcon class="ht-svg" :icon="account.path" />
                   </span>
-                  <div>
+                  <div class="account-id-body">
                     <div class="ht-row__title">
                       {{ account.name }}
-                      <span class="type-chip">{{ account.type }}</span>
+                      <span
+                        class="type-chip"
+                        :class="account.category === '应收应付' ? (account.kind === 'debt' ? 'type-chip--pay' : 'type-chip--recv') : ''"
+                      >
+                        <template v-if="account.category === '应收应付'">
+                          {{ account.kind === "debt" ? "应付" : "应收" }} · {{ account.type }}
+                        </template>
+                        <template v-else>{{ account.type }}</template>
+                      </span>
                       <!-- 直接切换账户主货币的定制清瓷下拉 -->
                       <span
                         class="acc-currency-wrap"
@@ -457,20 +542,50 @@ onUnmounted(() => {
                         </Transition>
                       </span>
                     </div>
-                    <div class="ht-row__sub">{{ account.remark }}</div>
+                    <div class="ht-row__sub">
+                      {{ account.remark }}
+                      <span v-if="account.dueDate" class="tnum"> · 预计归还 {{ account.dueDate }}</span>
+                    </div>
+                    <!-- 信用卡授信额度进度条 -->
+                    <div v-if="account.category === '信用账户' && account.creditLimit && account.creditLimit > 0" class="credit-limit-bar">
+                      <div class="credit-limit-bar__meta tnum">
+                        <span>授信 {{ ledger.formatCurrency(account.creditLimit, account.currency) }}</span>
+                        <span>可用 {{ ledger.formatCurrency(Math.max(0, account.creditLimit - Math.max(0, account.balance)), account.currency) }}</span>
+                        <span :class="{ 'is-high': creditUsedPercent(account) >= 80 }">已用 {{ creditUsedPercent(account) }}%</span>
+                      </div>
+                      <div class="credit-limit-bar__track" aria-hidden="true">
+                        <span
+                          class="credit-limit-bar__fill"
+                          :class="{ 'is-high': creditUsedPercent(account) >= 80 }"
+                          :style="{ width: creditUsedPercent(account) + '%' }"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="ht-row__right">
                   <div>
-                    <div class="account-balance tnum" :class="account.kind === 'debt' && account.balance < 0 ? 'tone-cash' : section.toneClass">
+                    <div
+                      class="account-balance tnum"
+                      :class="
+                        account.category === '应收应付'
+                          ? (account.kind === 'debt' ? 'tone-credit' : 'tone-cash')
+                          : account.kind === 'debt' && account.balance < 0
+                            ? 'tone-cash'
+                            : section.toneClass
+                      "
+                    >
                       {{ ledger.formatCurrency(account.kind === "debt" ? 0 - account.balance : account.balance, account.currency) }}
                     </div>
                     <div class="ht-row__sub tnum account-sub-right">
                       <template v-if="account.currency !== ledger.baseCurrency">
                         ≈ {{ ledger.formatCurrency(account.kind === "debt" ? 0 - account.baseBalance : account.baseBalance, ledger.baseCurrency) }}
                       </template>
-                      <template v-if="account.kind === 'debt'">
+                      <template v-if="account.category === '应收应付'">
+                        {{ account.kind === "debt" ? (account.balance > 0 ? "我欠对方" : "已结清") : (account.balance > 0 ? "对方欠我" : "已收回") }}
+                      </template>
+                      <template v-else-if="account.kind === 'debt'">
                         {{ account.balance > 0 ? "待还欠款" : account.balance < 0 ? "溢缴款" : "无欠款" }}
                       </template>
                       <template v-else-if="account.currency === ledger.baseCurrency">
@@ -496,6 +611,39 @@ onUnmounted(() => {
                     >
                       {{ account.balance > 0 ? "去还款" : "记还款" }}
                     </button>
+                    <template v-else-if="account.category === '应收应付' && account.kind === 'asset'">
+                      <button
+                        v-if="account.balance > 0"
+                        type="button"
+                        class="row-action row-action--income"
+                        @click="openTransferFrom(account.name, account.balance)"
+                      >
+                        收回
+                      </button>
+                      <button
+                        type="button"
+                        class="row-action row-action--transfer"
+                        @click="openTopupTo(account.name)"
+                      >
+                        {{ account.type === "押金" ? "追加押金" : "借出" }}
+                      </button>
+                    </template>
+                    <template v-else-if="account.category === '应收应付' && account.kind === 'debt'">
+                      <button
+                        type="button"
+                        class="row-action row-action--expense"
+                        @click="openRepayFor(account)"
+                      >
+                        {{ account.balance > 0 ? "归还" : "记归还" }}
+                      </button>
+                      <button
+                        type="button"
+                        class="row-action row-action--transfer"
+                        @click="openBorrowMore(account.name)"
+                      >
+                        借入
+                      </button>
+                    </template>
                     <button
                       v-else-if="account.category === '充值账户'"
                       type="button"
@@ -581,12 +729,17 @@ onUnmounted(() => {
             <dd class="tnum" aria-live="polite">{{ calibrationDelta > 0 ? "+" : "" }}{{ ledger.formatCurrency(calibrationDelta, calibrationAccount.currency) }}</dd>
           </div>
         </dl>
-        <label class="calibration-option">
+        <label v-if="calibrationAccount.kind === 'asset'" class="calibration-option">
           <input v-model="includeInCashFlow" type="checkbox" />
           写入收支明细
         </label>
         <p class="wallet-dialog-note">
-          {{ includeInCashFlow ? "差额计入当天收支，可稍后编辑分类和标签。" : "差额只记入校准记录。" }}删除记录可撤回差额。
+          <template v-if="calibrationAccount.kind === 'debt'">
+            信用账户校准只修正欠款，不计入收支统计。删除校准记录可撤回差额。
+          </template>
+          <template v-else>
+            {{ includeInCashFlow ? "差额计入当天收支，可稍后编辑分类和标签。" : "差额只记入校准记录。" }}删除记录可撤回差额。
+          </template>
         </p>
         <p v-if="calibrationError" class="wallet-dialog-error" role="alert">{{ calibrationError }}</p>
         <div class="wallet-dialog-actions">
@@ -1057,5 +1210,79 @@ onUnmounted(() => {
 .picker-pop-leave-to {
   opacity: 0;
   transform: translateY(4px) scale(0.98);
+}
+
+.acc-group-head__right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.acc-group-meta {
+  font-size: 12px;
+  color: var(--ht-ink-secondary);
+}
+
+.account-id-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.credit-limit-bar {
+  margin-top: 6px;
+  display: grid;
+  gap: 4px;
+  max-width: 340px;
+}
+
+.credit-limit-bar__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--ht-ink-secondary);
+
+  .is-high {
+    color: var(--ht-accent);
+    font-weight: 600;
+  }
+}
+
+.credit-limit-bar__track {
+  height: 5px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-surface-subtle);
+  overflow: hidden;
+}
+
+.credit-limit-bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-money-repay);
+  transition: width 0.25s ease;
+
+  &.is-high {
+    background: var(--ht-accent);
+  }
+}
+
+.type-chip--recv {
+  background: var(--ht-money-income-bg) !important;
+  color: var(--ht-money-income-ink) !important;
+  border-color: rgba(108, 223, 183, 0.45) !important;
+}
+
+.type-chip--pay {
+  background: var(--ht-money-expense-bg) !important;
+  color: var(--ht-money-expense) !important;
+  border-color: rgba(232, 128, 123, 0.45) !important;
+}
+
+.row-action--income {
+  border-color: rgba(108, 223, 183, 0.55);
+  background: var(--ht-money-income-bg);
+  color: var(--ht-money-income-ink);
 }
 </style>

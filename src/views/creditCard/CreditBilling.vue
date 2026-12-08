@@ -9,7 +9,8 @@ import { installmentSchedule, lastMonthlyDate, nextMonthlyDate, statementProgres
 
 const ledger = useLedgerStore();
 const selected = ref("");
-const account = computed(() => ledger.debtAccounts.find(item => item.id === selected.value) ?? ledger.debtAccounts[0]);
+const creditCards = computed(() => ledger.creditCardAccounts);
+const account = computed(() => creditCards.value.find(item => item.id === selected.value) ?? creditCards.value[0]);
 const statementHistory = computed(() => [...(account.value?.billing?.statements ?? [])]
   .filter(item => item.closedOn <= ledger.today).sort((a, b) => b.closedOn.localeCompare(a.closedOn)));
 const latest = computed(() => statementHistory.value[0]);
@@ -122,7 +123,7 @@ function remove() {
     <template v-if="account">
       <div class="billing-toolbar">
         <WalletChoice :model-value="account.id" label="信用账户"
-          :choices="ledger.debtAccounts.map(item => ({ value: item.id, label: item.name, icon: item.path }))"
+          :choices="creditCards.map(item => ({ value: item.id, label: item.name, icon: item.path }))"
           account-icons @update:model-value="selected = $event" />
         <button class="ht-btn" type="button" @click="openCycle">{{ account.billing ? "调整账单周期" : "设置账单周期" }}</button>
       </div>
@@ -131,6 +132,11 @@ function remove() {
           <span>下次出账 <strong>{{ nextClosing }}</strong></span>
           <span>对应还款日 <strong>{{ nextDue || "待设置" }}</strong></span>
           <span v-if="progress">本期剩余 <strong class="repay">{{ ledger.formatCurrency(progress.remaining / 100, account.currency) }}</strong></span>
+          <span>账面欠款 <strong>{{ ledger.formatCurrency(account.balance, account.currency) }}</strong></span>
+          <template v-if="account.creditLimit && account.creditLimit > 0">
+            <span>授信额度 <strong>{{ ledger.formatCurrency(account.creditLimit, account.currency) }}</strong></span>
+            <span>可用额度 <strong class="avail">{{ ledger.formatCurrency(Math.max(0, account.creditLimit - Math.max(0, account.balance)), account.currency) }}</strong></span>
+          </template>
         </div>
         <p v-if="progress?.unverified" class="billing-note">{{ progress.unverified }} 笔旧还款缺少实际入账金额，未计入本期剩余。</p>
         <div class="billing-block">
@@ -230,6 +236,7 @@ summary { cursor: pointer; font-weight: 700; }
 .schedule li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding: 5px 0; }
 .billing-note, small { color: var(--ht-ink-secondary); font-size: 13px; }
 .repay { color: var(--ht-money-repay); }
+.avail { color: var(--ht-money-income-ink); }
 .wallet-fields > label { display: grid; gap: 5px; font-size: 13px; }
 .wallet-fields > label input { box-sizing: border-box; width: 100%; min-height: 36px; border: 1px solid var(--ht-line); border-radius: 9px; padding: 0 9px; background: var(--ht-surface); color: var(--ht-ink); font: inherit; }
 </style>

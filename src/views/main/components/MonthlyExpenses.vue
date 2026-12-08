@@ -78,7 +78,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import * as echarts from "echarts";
+import echarts, { type ECharts, type SeriesOption } from "@/utils/echarts";
 import { walletToday } from "@/utils/walletDate";
 import { useLedgerStore } from "@/store/ledger";
 import { MONEY_COLORS } from "@/styles/moneyColors";
@@ -95,7 +95,7 @@ const visibleSeries = computed(() => ({
 }));
 
 const chartContainer = ref<HTMLDivElement | null>(null);
-let chartInstance: echarts.ECharts | null = null;
+let chartInstance: ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
 
 const activeSeries = computed(() => {
@@ -161,7 +161,7 @@ function renderChart() {
   const data = activeSeries.value;
   const visible = visibleSeries.value;
 
-  const series: echarts.SeriesOption[] = [];
+  const series: SeriesOption[] = [];
 
   if (visible.balance) {
     const chartStyle = getComputedStyle(chartInstance.getDom());
@@ -344,7 +344,8 @@ function renderChart() {
         axisLabel: {
           color: "#969aa3",
           fontSize: 11.5,
-          formatter: (val: number) => (Math.abs(val) >= 1000 ? `${(val / 1000).toFixed(1)}k` : `${val}`),
+          formatter: (val: number) =>
+            ledger.privacyMode ? "****" : Math.abs(val) >= 1000 ? `${(val / 1000).toFixed(1)}k` : `${val}`,
         },
         splitLine: {
           lineStyle: {
@@ -367,7 +368,7 @@ onMounted(() => {
   resizeObserver.observe(chartContainer.value);
 });
 
-watch([activeSeries, visibleSeries, () => ledger.baseCurrency], renderChart);
+watch([activeSeries, visibleSeries, () => ledger.baseCurrency, () => ledger.privacyMode], renderChart);
 
 onUnmounted(() => {
   resizeObserver?.disconnect();

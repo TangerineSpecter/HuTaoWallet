@@ -50,13 +50,15 @@
       <div class="search-pill" :class="{ 'is-focused': searchFocused }">
         <Search theme="outline" size="14" :stroke-width="3.2" class="search-pill__icon" />
         <input
+          ref="searchInputRef"
           v-model="ledger.searchQuery"
           type="text"
           class="search-pill__input"
-          placeholder="搜索账单、备注或金额..."
+          placeholder="搜索账单（/ 聚焦，回车查全量）"
           aria-label="搜索账单"
           @focus="searchFocused = true"
           @blur="searchFocused = false"
+          @keydown.enter="submitGlobalSearch"
         />
         <button
           v-if="ledger.searchQuery"
@@ -68,6 +70,20 @@
           <Close theme="outline" size="11" :stroke-width="3.5" />
         </button>
       </div>
+
+      <!-- 隐私模式：一键隐藏/显示所有金额 -->
+      <button
+        type="button"
+        class="tool-btn tool-btn--icon"
+        :class="{ 'is-privacy-on': ledger.privacyMode }"
+        :title="ledger.privacyMode ? '隐私模式已开启 · 点击显示金额（快捷键 H）' : '隐私模式 · 一键隐藏所有金额（快捷键 H）'"
+        :aria-pressed="ledger.privacyMode"
+        aria-label="切换隐私模式"
+        @click="ledger.togglePrivacyMode()"
+      >
+        <PreviewCloseOne v-if="ledger.privacyMode" theme="outline" size="15" :stroke-width="3.2" />
+        <PreviewOpen v-else theme="outline" size="15" :stroke-width="3.2" />
+      </button>
 
       <!-- 账本切换 -->
       <div class="popover-wrap" ref="bookWrapRef">
@@ -110,38 +126,110 @@
         </button>
         <div v-if="templateMenuOpen" class="dropdown-panel dropdown-panel--wide">
           <div class="dropdown-panel__title">一键套用记账模板</div>
-          <button
-            v-for="tpl in quickTemplates"
-            :key="tpl.id"
-            type="button"
-            class="dropdown-item"
-            @click="useTemplate(tpl)"
-          >
-            <span class="tpl-meta">
-              <span class="tpl-name">{{ tpl.label }}</span>
-              <span class="tpl-sub">{{ tpl.account }}</span>
-            </span>
-            <span class="tpl-amount tnum">-¥{{ tpl.amount }}</span>
-          </button>
+          <template v-if="ledger.templates.length">
+            <button
+              v-for="tpl in ledger.templates"
+              :key="tpl.id"
+              type="button"
+              class="dropdown-item"
+              @click="useTemplate(tpl)"
+            >
+              <span class="tpl-meta">
+                <span class="tpl-name">{{ tpl.label }}</span>
+                <span class="tpl-sub">
+                  {{ tpl.account }}<template v-if="tpl.toAccount"> → {{ tpl.toAccount }}</template><template v-else-if="tpl.debtAccount"> → 还 {{ tpl.debtAccount }}</template>
+                </span>
+              </span>
+              <span class="tpl-amount tnum" :class="tpl.type === 1 ? 'tpl-amount--in' : tpl.type === 2 ? 'tpl-amount--tr' : tpl.type === 3 ? 'tpl-amount--rp' : ''">
+                {{ tpl.type === 1 ? "+" : tpl.type === 0 ? "-" : "" }}{{ ledger.formatCurrency(tpl.amount, ledger.getAccountCurrency(tpl.account)) }}
+              </span>
+            </button>
+          </template>
+          <div v-else class="dropdown-empty">暂无快捷模板</div>
+          <div class="dropdown-divider" />
+          <router-link to="/setting?tab=templates" class="dropdown-item dropdown-item--link" @click="templateMenuOpen = false">
+            <span>管理自定义模板…</span>
+          </router-link>
         </div>
       </div>
 
       <!-- 主按钮：记一笔 -->
-      <button type="button" class="record-cta" @click="ledger.openRecordModal()">
+      <button type="button" class="record-cta" title="记一笔（快捷键 N）" @click="ledger.openRecordModal()">
         <Plus theme="outline" size="15" :stroke-width="3.8" />
         <span>记一笔</span>
       </button>
 
-      <!-- 用户徽章 -->
-      <button type="button" class="user-seal" title="胡堂主 · 已开启本地示例账本" aria-label="个人中心">
-        胡
-      </button>
+      <!-- 用户状态与快捷工具浮层 -->
+      <div class="popover-wrap" ref="userWrapRef">
+        <button
+          type="button"
+          class="user-seal"
+          :class="{ 'is-open': userMenuOpen }"
+          :aria-expanded="userMenuOpen"
+          title="账房状态与快捷工具"
+          aria-label="账房状态与快捷工具"
+          @click="toggleUserMenu"
+        >
+          胡
+          <span
+            v-if="ledger.pendingReimbursements.length"
+            class="user-seal__dot"
+            aria-hidden="true"
+          />
+        </button>
+
+        <div v-if="userMenuOpen" class="dropdown-panel dropdown-panel--status">
+          <div class="status-card">
+            <div class="status-card__head">
+              <strong>胡桃账房</strong>
+              <span class="status-pill" :class="syncStatusTone">{{ syncStatusText }}</span>
+            </div>
+            <p class="status-card__meta tnum">
+              {{ isMockMode ? "本地演示模式（Mock）" : "SQLite 本地持久化" }}
+              <template v-if="!isMockMode && lastSavedLabel"> · {{ lastSavedLabel }}</template>
+            </p>
+          </div>
+
+          <div class="dropdown-divider" />
+          <router-link to="/records" class="dropdown-item dropdown-item--link" @click="userMenuOpen = false">
+            <span>全量流水明细</span>
+            <span class="dropdown-hint tnum">{{ ledger.transactions.length }} 笔</span>
+          </router-link>
+          <router-link to="/records?view=reimburse" class="dropdown-item dropdown-item--link" @click="userMenuOpen = false">
+            <span>报销管理</span>
+            <span v-if="ledger.pendingReimbursements.length" class="dropdown-badge tnum">{{ ledger.pendingReimbursements.length }} 待报</span>
+            <span v-else class="dropdown-hint">已结清</span>
+          </router-link>
+          <router-link to="/setting?tab=templates" class="dropdown-item dropdown-item--link" @click="userMenuOpen = false">
+            <span>快捷模板管理</span>
+            <span class="dropdown-hint tnum">{{ ledger.templates.length }} 个</span>
+          </router-link>
+
+          <div class="dropdown-divider" />
+          <button type="button" class="dropdown-item" @click="ledger.togglePrivacyMode()">
+            <span>{{ ledger.privacyMode ? "关闭隐私模式（显示金额）" : "开启隐私模式（隐藏金额）" }}</span>
+            <span class="dropdown-kbd">H</span>
+          </button>
+          <button type="button" class="dropdown-item" @click="exportQuickBackup">
+            <span>一键导出 JSON 备份</span>
+            <span class="dropdown-hint">.json</span>
+          </button>
+
+          <div class="dropdown-divider" />
+          <div class="shortcut-guide">
+            <span><kbd>1</kbd>–<kbd>7</kbd> 切页面</span>
+            <span><kbd>N</kbd> 记一笔</span>
+            <span><kbd>/</kbd> 搜索</span>
+            <span><kbd>H</kbd> 遮罩</span>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, type Component } from "vue";
+import { computed, onMounted, onUnmounted, ref, type Component } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   Search,
@@ -157,9 +245,12 @@ import {
   ChartPie,
   SettingTwo,
   Info,
+  PreviewOpen,
+  PreviewCloseOne,
 } from "@icon-park/vue-next";
+import { isMockMode } from "@/mock";
 import { menuList } from "@/components/layout/menu/menuData";
-import { quickTemplates, useLedgerStore, type QuickTemplate } from "@/store/ledger";
+import { useLedgerStore, type QuickTemplate } from "@/store/ledger";
 import pkg from "../../../../package.json";
 
 const appVersion = pkg.version;
@@ -179,20 +270,54 @@ const iconMap: Record<string, Component> = {
 };
 
 const searchFocused = ref(false);
+const searchInputRef = ref<HTMLInputElement | null>(null);
 const bookMenuOpen = ref(false);
 const templateMenuOpen = ref(false);
+const userMenuOpen = ref(false);
 
 const bookWrapRef = ref<HTMLElement | null>(null);
 const tplWrapRef = ref<HTMLElement | null>(null);
+const userWrapRef = ref<HTMLElement | null>(null);
+
+const syncStatusText = computed(() => {
+  if (isMockMode) return "演示模式";
+  if (ledger.walletConflict) return "需刷新同步";
+  if (ledger.walletError) return "保存异常";
+  if (ledger.savingWallet) return "保存中…";
+  return ledger.walletReady ? "已同步" : "载入中…";
+});
+
+const syncStatusTone = computed(() => {
+  if (ledger.walletConflict || ledger.walletError) return "status-pill--warn";
+  if (isMockMode) return "status-pill--mock";
+  return "status-pill--ok";
+});
+
+const lastSavedLabel = computed(() => {
+  if (!ledger.lastSavedAt) return "";
+  try {
+    return new Date(ledger.lastSavedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  } catch {
+    return "";
+  }
+});
 
 function toggleBookMenu() {
   bookMenuOpen.value = !bookMenuOpen.value;
   templateMenuOpen.value = false;
+  userMenuOpen.value = false;
 }
 
 function toggleTemplateMenu() {
   templateMenuOpen.value = !templateMenuOpen.value;
   bookMenuOpen.value = false;
+  userMenuOpen.value = false;
+}
+
+function toggleUserMenu() {
+  userMenuOpen.value = !userMenuOpen.value;
+  bookMenuOpen.value = false;
+  templateMenuOpen.value = false;
 }
 
 function selectBook(book: string) {
@@ -204,14 +329,37 @@ function useTemplate(tpl: QuickTemplate) {
   templateMenuOpen.value = false;
   ledger.openRecordModal({
     category: tpl.category,
-    subCategory: tpl.subCategory,
+    subCategory: tpl.subCategory || "",
     name: tpl.name,
     amount: tpl.amount,
     account: tpl.account,
+    toAccount: tpl.toAccount,
+    debtAccount: tpl.debtAccount,
     type: tpl.type,
     icon: tpl.icon,
-    remark: `${tpl.account} · ${tpl.subCategory}`,
+    book: tpl.book,
+    reimbursable: tpl.reimbursable,
+    excludeFromReports: tpl.excludeFromReports,
+    remark: tpl.remark || (tpl.subCategory ? `${tpl.account} · ${tpl.subCategory}` : tpl.account),
   });
+}
+
+function submitGlobalSearch() {
+  if (!ledger.searchQuery.trim()) return;
+  if (route.name !== "main" && route.name !== "records") {
+    void router.push({ name: "records" });
+  }
+}
+
+function exportQuickBackup() {
+  userMenuOpen.value = false;
+  const file = ledger.createBackup();
+  const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: "application/json" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `hutaowallet-${ledger.today}.json`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function handleDocumentClick(event: MouseEvent) {
@@ -222,9 +370,18 @@ function handleDocumentClick(event: MouseEvent) {
   if (tplWrapRef.value && !tplWrapRef.value.contains(target)) {
     templateMenuOpen.value = false;
   }
+  if (userWrapRef.value && !userWrapRef.value.contains(target)) {
+    userMenuOpen.value = false;
+  }
 }
 
 function handleShortcutKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    bookMenuOpen.value = false;
+    templateMenuOpen.value = false;
+    userMenuOpen.value = false;
+    return;
+  }
   if (
     event.metaKey ||
     event.ctrlKey ||
@@ -245,6 +402,25 @@ function handleShortcutKeydown(event: KeyboardEvent) {
     return;
   }
 
+  if (event.key === "/") {
+    event.preventDefault();
+    searchInputRef.value?.focus();
+    return;
+  }
+  if (event.key === "n" || event.key === "N") {
+    event.preventDefault();
+    bookMenuOpen.value = false;
+    templateMenuOpen.value = false;
+    userMenuOpen.value = false;
+    ledger.openRecordModal();
+    return;
+  }
+  if (event.key === "h" || event.key === "H") {
+    event.preventDefault();
+    ledger.togglePrivacyMode();
+    return;
+  }
+
   if (!/^[1-9]$/.test(event.key)) return;
   const idx = Number(event.key) - 1;
   const targetMenu = menus[idx];
@@ -253,6 +429,7 @@ function handleShortcutKeydown(event: KeyboardEvent) {
   event.preventDefault();
   bookMenuOpen.value = false;
   templateMenuOpen.value = false;
+  userMenuOpen.value = false;
   if (route.name !== targetMenu.key) {
     router.push({ name: targetMenu.key });
   }
@@ -528,6 +705,7 @@ onUnmounted(() => {
 }
 
 .user-seal {
+  position: relative;
   width: 34px;
   height: 34px;
   border-radius: 50%;
@@ -539,10 +717,35 @@ onUnmounted(() => {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
 
-  &:hover {
+  &:hover,
+  &.is-open {
     background: #fde2dc;
+    box-shadow: 0 0 0 3px rgba(225, 76, 46, 0.14);
+  }
+}
+
+.user-seal__dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ht-accent);
+  border: 1.5px solid var(--ht-surface);
+}
+
+.tool-btn--icon {
+  padding: 0;
+  width: 34px;
+  justify-content: center;
+
+  &.is-privacy-on {
+    border-color: var(--ht-accent-border);
+    background: var(--ht-accent-soft);
+    color: var(--ht-accent);
   }
 }
 
@@ -559,7 +762,115 @@ onUnmounted(() => {
   z-index: 40;
 
   &--wide {
-    min-width: 232px;
+    min-width: 248px;
+  }
+
+  &--status {
+    min-width: 268px;
+  }
+}
+
+.dropdown-divider {
+  height: 1px;
+  background: var(--ht-line);
+  margin: 5px 4px;
+}
+
+.dropdown-empty {
+  padding: 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ht-ink-muted);
+}
+
+.dropdown-item--link {
+  text-decoration: none;
+  color: var(--ht-ink);
+}
+
+.dropdown-hint {
+  font-size: 11.5px;
+  color: var(--ht-ink-muted);
+}
+
+.dropdown-badge {
+  padding: 1px 7px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-accent-soft);
+  color: var(--ht-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dropdown-kbd {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--ht-line-strong);
+  background: var(--ht-surface-subtle);
+  font-size: 11px;
+  color: var(--ht-ink-secondary);
+}
+
+.tpl-amount--in { color: var(--ht-money-income-ink) !important; }
+.tpl-amount--tr { color: var(--ht-money-transfer) !important; }
+.tpl-amount--rp { color: var(--ht-money-repay) !important; }
+
+.status-card {
+  padding: 6px 10px;
+}
+
+.status-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.status-card__meta {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--ht-ink-muted);
+}
+
+.status-pill {
+  padding: 1px 7px;
+  border-radius: var(--ht-radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+
+  &--ok {
+    background: var(--ht-money-income-bg);
+    color: var(--ht-money-income-ink);
+  }
+
+  &--mock {
+    background: var(--ht-money-repay-bg);
+    color: #216dc0;
+  }
+
+  &--warn {
+    background: var(--ht-accent-soft);
+    color: var(--ht-accent);
+  }
+}
+
+.shortcut-guide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 10px 4px;
+  font-size: 11px;
+  color: var(--ht-ink-muted);
+
+  kbd {
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--ht-line-strong);
+    background: var(--ht-surface-subtle);
+    color: var(--ht-ink-secondary);
+    font-family: inherit;
+    font-size: 10.5px;
   }
 }
 
@@ -648,9 +959,9 @@ onUnmounted(() => {
 
 @media (max-width: 860px) {
   .topbar {
-    padding: 10px 14px;
+    padding: 10px 12px;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px 6px;
   }
 
   .brand-sep,
@@ -660,22 +971,50 @@ onUnmounted(() => {
 
   .topbar__left {
     flex: none;
+    margin-right: auto;
   }
 
   .topbar__right {
-    flex: 1;
-    justify-content: flex-end;
-    flex-wrap: wrap;
+    display: contents;
+  }
+
+  .tool-btn {
+    padding: 0 8px;
+    height: 32px;
+  }
+
+  .tool-btn--icon {
+    width: 32px;
+    padding: 0;
+  }
+
+  .record-cta {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12.5px;
+    gap: 4px;
+  }
+
+  .user-seal {
+    width: 32px;
+    height: 32px;
+    font-size: 12.5px;
   }
 
   .search-pill {
-    order: 5;
+    order: 10;
     width: 100%;
-    flex-basis: 100%;
+    flex: 1 0 100%;
 
     &.is-focused {
       width: 100%;
     }
+  }
+}
+
+@media (max-width: 440px) {
+  .brand__meta {
+    display: none;
   }
 }
 </style>

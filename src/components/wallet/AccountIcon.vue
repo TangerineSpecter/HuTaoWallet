@@ -16,8 +16,8 @@
 
 <script lang="ts">
 import {
-  BankCard, ChartStock, Crown, Deposit, Diamond, Funds, Gift,
-  IdCardH, PaperMoney, Subway, TransactionOrder, WalletOne,
+  BankCard, BuildingFour, ChartStock, CooperativeHandshake, Crown, Deposit, Diamond, Funds, Gift,
+  IdCardH, PaperMoney, PaperMoneyTwo, People, Shield, Subway, TransactionOrder, WalletOne,
 } from "@icon-park/vue-next";
 
 // Brand filenames reuse the icon IDs stored on accounts.
@@ -43,6 +43,11 @@ const typeIcons = new Map([
   ["#acc-campuscard", IdCardH],
   ["#acc-giftcard", Gift],
   ["#acc-vipcard", Crown],
+  ["#acc-person", People],
+  ["#acc-deposit-shield", Shield],
+  ["#acc-reimburse", PaperMoneyTwo],
+  ["#acc-handshake", CooperativeHandshake],
+  ["#acc-company", BuildingFour],
   // Older account records used these icons from the transaction library.
   ["#icon-chongqianbao", WalletOne],
   ["#icon-chuzuche", Subway],

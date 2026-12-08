@@ -57,7 +57,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import * as echarts from "echarts";
+import echarts, { type ECharts } from "@/utils/echarts";
 import { Right } from "@icon-park/vue-next";
 import { useLedgerStore } from "@/store/ledger";
 import { MONEY_CHART_PALETTE_EXPENSE } from "@/styles/moneyColors";
@@ -67,7 +67,7 @@ const ledger = useLedgerStore();
 const palette = [...MONEY_CHART_PALETTE_EXPENSE];
 
 const chartContainer = ref<HTMLDivElement | null>(null);
-let chartInstance: echarts.ECharts | null = null;
+let chartInstance: ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
 const hoveredIndex = ref<number | null>(null);
 

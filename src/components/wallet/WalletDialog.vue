@@ -57,23 +57,34 @@ h2 {
   gap: 12px;
 }
 
-.wallet-dialog :deep(.wallet-field) {
+.wallet-dialog :deep(.wallet-field),
+.wallet-dialog :deep(.wallet-fields > label) {
   display: grid;
   gap: 5px;
   min-width: 0;
   font-size: 13px;
+  color: var(--ht-ink-secondary);
 }
 
-.wallet-dialog :deep(.wallet-field input) {
+.wallet-dialog :deep(.wallet-field input),
+.wallet-dialog :deep(.wallet-fields > label input:not([type="checkbox"]):not([type="radio"])) {
   box-sizing: border-box;
   width: 100%;
   min-height: 36px;
-  padding: 6px 9px;
+  padding: 6px 10px;
   border: 1px solid var(--ht-line);
   border-radius: 9px;
   font: inherit;
+  font-size: 13.5px;
   background: var(--ht-surface);
   color: var(--ht-ink);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+
+  &:focus {
+    outline: none;
+    border-color: var(--ht-accent);
+    box-shadow: 0 0 0 3px rgba(225, 76, 46, 0.12);
+  }
 }
 
 .wallet-dialog :deep(input::-webkit-inner-spin-button) {

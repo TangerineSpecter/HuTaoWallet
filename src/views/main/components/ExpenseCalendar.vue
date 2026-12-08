@@ -89,12 +89,12 @@
             aria-hidden="true"
           >
             <span v-if="cell.expense > 0" class="cal-amount cal-amount--expense">
-              <span class="cal-amount__regular">−{{ calendarAmount.format(cell.expense) }}</span>
-              <span class="cal-amount__compact">−{{ formatCompactAmount(cell.expense) }}</span>
+              <span class="cal-amount__regular">{{ ledger.privacyMode ? "−**" : `−${calendarAmount.format(cell.expense)}` }}</span>
+              <span class="cal-amount__compact">{{ ledger.privacyMode ? "−**" : `−${formatCompactAmount(cell.expense)}` }}</span>
             </span>
             <span v-if="cell.income > 0" class="cal-amount cal-amount--income">
-              <span class="cal-amount__regular">+{{ calendarAmount.format(cell.income) }}</span>
-              <span class="cal-amount__compact">+{{ formatCompactAmount(cell.income) }}</span>
+              <span class="cal-amount__regular">{{ ledger.privacyMode ? "+**" : `+${calendarAmount.format(cell.income)}` }}</span>
+              <span class="cal-amount__compact">{{ ledger.privacyMode ? "+**" : `+${formatCompactAmount(cell.income)}` }}</span>
             </span>
           </span>
         </button>
@@ -126,10 +126,10 @@
 
         <div v-if="mCell.expense > 0 || mCell.income > 0" class="cal-month-cell__nums">
           <span v-if="mCell.expense > 0" class="cal-amount cal-amount--expense">
-            −{{ formatCompactAmount(mCell.expense) }}
+            {{ ledger.privacyMode ? "−**" : `−${formatCompactAmount(mCell.expense)}` }}
           </span>
           <span v-if="mCell.income > 0" class="cal-amount cal-amount--income">
-            +{{ formatCompactAmount(mCell.income) }}
+            {{ ledger.privacyMode ? "+**" : `+${formatCompactAmount(mCell.income)}` }}
           </span>
         </div>
         <span v-else class="cal-month-cell__none">—</span>

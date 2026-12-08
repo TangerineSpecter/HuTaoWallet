@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import echarts, { type ECharts } from "@/utils/echarts";
 import WalletChoice from "@/components/wallet/WalletChoice.vue";
 import WalletDialog from "@/components/wallet/WalletDialog.vue";
 import { daysUntil, monthlyDueDate } from "../../../server/src/walletSchedule";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
+import { MONEY_COLORS } from "@/styles/moneyColors";
 import { useLedgerStore } from "@/store/ledger";
 
 const ledger = useLedgerStore();
@@ -13,28 +15,125 @@ const formatMoney = (value: number) => ledger.formatCurrency(value);
 
 const scope = computed(() => {
   const [year, month] = ledger.currentMonth.split("-").map(Number);
-  return `${year} 年 ${month} 月`;
+  return `${ledger.currentBook} · ${year} 年 ${month} 月`;
 });
-const daysRemaining = computed(() => daysUntil(ledger.today, monthlyDueDate(ledger.currentMonth, 31)) + 1);
+const daysRemaining = computed(() => Math.max(1, daysUntil(ledger.today, monthlyDueDate(ledger.currentMonth, 31)) + 1));
 const baseSymbol = computed(() => ledger.exchangeRates.find(rate => rate.code === ledger.baseCurrency)?.symbol ?? ledger.baseCurrency);
 const dailyAvailable = computed(() => ledger.remainingBudget / daysRemaining.value);
 
+const historyRange = ref<6 | 12>(6);
+const historyRows = computed(() => ledger.getBudgetHistory(ledger.currentBook, historyRange.value));
+const historyChartEl = ref<HTMLDivElement | null>(null);
+let historyChart: ECharts | null = null;
+let resizeObserver: ResizeObserver | null = null;
+
+function renderHistoryChart() {
+  if (!historyChart) return;
+  const rows = historyRows.value;
+  historyChart.setOption({
+    animationDuration: 320,
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      backgroundColor: "#ffffff",
+      borderColor: "rgba(20, 21, 24, 0.1)",
+      borderWidth: 1,
+      textStyle: { color: "#141518", fontSize: 12 },
+      formatter(params: unknown) {
+        const list = Array.isArray(params) ? params as Array<{ dataIndex: number }> : [];
+        const row = rows[list[0]?.dataIndex ?? -1];
+        if (!row) return "";
+        const rolloverLine = row.rollover > 0
+          ? `<div style="color:#5e626b">含上月结转：+${formatMoney(row.rollover)}</div>`
+          : "";
+        return `<div style="font-weight:600;margin-bottom:4px">${row.month}</div>
+          <div>可用预算：<strong>${formatMoney(row.effectiveBudget)}</strong></div>
+          ${rolloverLine}
+          <div>实际支出：<strong style="color:${MONEY_COLORS.expense}">${formatMoney(row.actual)}</strong></div>
+          <div>${row.variance >= 0 ? "预算结余" : "超出预算"}：<strong>${formatMoney(Math.abs(row.variance))}</strong></div>`;
+      },
+    },
+    legend: {
+      top: 0,
+      right: 4,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: { color: "#5e626b", fontSize: 12 },
+    },
+    grid: { left: 10, right: 12, top: 34, bottom: 8, containLabel: true },
+    xAxis: {
+      type: "category",
+      data: rows.map((r) => r.label),
+      axisLine: { lineStyle: { color: "rgba(20, 21, 24, 0.12)" } },
+      axisTick: { show: false },
+      axisLabel: { color: "#5e626b", fontSize: 11.5 },
+    },
+    yAxis: {
+      type: "value",
+      splitLine: { lineStyle: { color: "rgba(20, 21, 24, 0.06)", type: "dashed" } },
+      axisLabel: {
+        color: "#969aa3",
+        fontSize: 11,
+        formatter: (v: number) => (ledger.privacyMode ? "****" : v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : String(v)),
+      },
+    },
+    series: [
+      {
+        name: "可用预算",
+        type: "bar",
+        barMaxWidth: 20,
+        itemStyle: { color: "rgba(109, 89, 254, 0.35)", borderRadius: [5, 5, 0, 0] },
+        data: rows.map((r) => r.effectiveBudget),
+      },
+      {
+        name: "实际支出",
+        type: "bar",
+        barMaxWidth: 20,
+        itemStyle: { color: MONEY_COLORS.expense, borderRadius: [5, 5, 0, 0] },
+        data: rows.map((r) => r.actual),
+      },
+    ],
+  });
+}
+
+onMounted(() => {
+  if (historyChartEl.value) {
+    historyChart = echarts.init(historyChartEl.value);
+    renderHistoryChart();
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => historyChart?.resize());
+      resizeObserver.observe(historyChartEl.value);
+    }
+  }
+});
+
+onUnmounted(() => {
+  resizeObserver?.disconnect();
+  historyChart?.dispose();
+  historyChart = null;
+});
+
+watch([historyRows, () => ledger.baseCurrency, () => ledger.privacyMode], renderHistoryChart);
+
 const categories = computed(() => {
   const spentMap = new Map(ledger.categoryBreakdown.map((c) => [c.name, c.value]));
-  return Object.entries(ledger.categoryLimits).map(([name, limit]) => {
-    const amount = spentMap.get(name) || 0;
-    const balance = limit - amount;
-    const used = limit > 0 ? (amount / limit) * 100 : 0;
-    const meta = ledger.currentCategories.find((c) => c.name === name);
-    return {
-      name,
-      limit,
-      amount,
-      balance,
-      used,
-      icon: meta?.icon || "#icon-duizhangdan",
-    };
-  });
+  const available = new Set(ledger.currentCategories.filter(c => c.type === 0).map(c => c.name));
+  return Object.entries(ledger.categoryLimits)
+    .filter(([name]) => available.has(name))
+    .map(([name, limit]) => {
+      const amount = spentMap.get(name) || 0;
+      const balance = limit - amount;
+      const used = limit > 0 ? (amount / limit) * 100 : 0;
+      const meta = ledger.currentCategories.find((c) => c.name === name);
+      return {
+        name,
+        limit,
+        amount,
+        balance,
+        used,
+        icon: meta?.icon || "#icon-duizhangdan",
+      };
+    });
 });
 
 const attention = computed(() =>
@@ -48,14 +147,11 @@ const visibleCategories = computed(() =>
 
 const editing = ref<"total" | "category" | null>(null);
 const draft = reactive({ category: "", amount: "", original: "", error: "" });
-const categoryChoices = computed(() => {
-  const matches = new Map(ledger.currentCategories.filter(item => item.type === 0)
-    .map(item => [item.name, { value: item.name, label: item.name, icon: item.icon }]));
-  for (const name of Object.keys(ledger.categoryLimits)) {
-    if (!matches.has(name)) matches.set(name, { value: name, label: name, icon: "#icon-duizhangdan" });
-  }
-  return [...matches.values()];
-});
+const categoryChoices = computed(() =>
+  ledger.currentCategories
+    .filter(item => item.type === 0)
+    .map(item => ({ value: item.name, label: item.name, icon: item.icon }))
+);
 
 function editBudget(mode: "total" | "category", name = "") {
   editing.value = mode;
@@ -85,6 +181,7 @@ function storeBudget() {
 }
 
 function splitAmount(value: number) {
+  if (ledger.privacyMode) return { int: "****", dec: "" };
   const fixed = Math.abs(value).toFixed(2);
   const [rawInt, dec] = fixed.split(".");
   return { int: Number(rawInt).toLocaleString("zh-CN"), dec };
@@ -98,17 +195,45 @@ function openCategoryExpense(catName: string, icon: string) {
 <template>
   <WalletPage
     title="预算"
-    description="跟踪月度总预算与各消费分类执行进度。"
+    description="分账本独立配置月度总预算、上月结余结转、分类限额与历史执行复盘。"
     :scope="scope"
   >
     <template #actions>
+      <div class="budget-book-seg ht-seg" role="group" aria-label="切换预算账本">
+        <button
+          v-for="bookName in ledger.books"
+          :key="bookName"
+          type="button"
+          :class="{ 'is-active': ledger.currentBook === bookName }"
+          @click="ledger.currentBook = bookName"
+        >
+          {{ bookName }}
+        </button>
+      </div>
       <button type="button" class="budget-edit-btn" @click="editBudget('total')">
         调整总预算
       </button>
     </template>
 
     <!-- 总预算执行面板 -->
-    <WalletPanel title="本月预算">
+    <WalletPanel :title="`本月预算 · ${ledger.currentBook}`">
+      <template #actions>
+        <label class="rollover-toggle">
+          <span>上月结余结转</span>
+          <button
+            type="button"
+            role="switch"
+            class="ht-switch"
+            :class="{ 'is-on': ledger.budgetRollover }"
+            :aria-checked="ledger.budgetRollover"
+            aria-label="开启上月预算结余结转"
+            @click="ledger.budgetRollover = !ledger.budgetRollover"
+          >
+            <span class="ht-switch__thumb" />
+          </button>
+        </label>
+      </template>
+
       <div class="budget-hero">
         <div>
           <div class="budget-hero__label">
@@ -116,11 +241,14 @@ function openCategoryExpense(catName: string, icon: string) {
             <span class="pct-pill tnum" :class="{ 'is-warn': ledger.budgetUsedPercent >= 85 }">
               已用 {{ ledger.budgetUsedPercent }}%
             </span>
+            <span v-if="ledger.monthlyBudgetRollover > 0" class="rollover-pill tnum">
+              含上月结转 +{{ formatMoney(ledger.monthlyBudgetRollover) }}
+            </span>
           </div>
           <div class="budget-hero__val tnum">
             <span class="sym">{{ baseSymbol }}</span>
             <span class="int">{{ splitAmount(ledger.remainingBudget).int }}</span>
-            <span class="dec">.{{ splitAmount(ledger.remainingBudget).dec }}</span>
+            <span v-if="splitAmount(ledger.remainingBudget).dec" class="dec">.{{ splitAmount(ledger.remainingBudget).dec }}</span>
           </div>
         </div>
 
@@ -141,16 +269,21 @@ function openCategoryExpense(catName: string, icon: string) {
             本月已支出
           </dt>
           <dd class="ht-kpi-val ht-kpi-val--expense tnum">{{ formatMoney(ledger.monthlyExpense) }}</dd>
-          <dd class="ht-kpi-sub">实时同步当月消费流水</dd>
+          <dd class="ht-kpi-sub">仅统计「{{ ledger.currentBook }}」当月支出</dd>
         </div>
 
         <div class="ht-kpi-cell">
           <dt class="ht-kpi-label">
             <span class="ht-kpi-dot ht-kpi-dot--transfer" />
-            月度总预算
+            {{ ledger.monthlyBudgetRollover > 0 ? "本月可用预算" : "月度总预算" }}
           </dt>
-          <dd class="ht-kpi-val tnum">{{ formatMoney(ledger.monthlyBudget) }}</dd>
-          <dd class="ht-kpi-sub">可在右上角快速调整额度</dd>
+          <dd class="ht-kpi-val tnum">{{ formatMoney(ledger.effectiveMonthlyBudget) }}</dd>
+          <dd class="ht-kpi-sub tnum">
+            <template v-if="ledger.monthlyBudgetRollover > 0">
+              基础 {{ formatMoney(ledger.monthlyBudget) }} + 结转 {{ formatMoney(ledger.monthlyBudgetRollover) }}
+            </template>
+            <template v-else>分账本独立生效，可按需开启结转</template>
+          </dd>
         </div>
 
         <div class="ht-kpi-cell">
@@ -162,6 +295,45 @@ function openCategoryExpense(catName: string, icon: string) {
           <dd class="ht-kpi-sub tnum">含今天还剩 {{ daysRemaining }} 天</dd>
         </div>
       </dl>
+    </WalletPanel>
+
+    <!-- 历史预算执行对比面板 -->
+    <WalletPanel title="历史预算对比" :subtitle="`「${ledger.currentBook}」近 ${historyRange} 个月可用预算与实际支出`">
+      <template #actions>
+        <div class="ht-seg" role="group" aria-label="选择历史对比跨度">
+          <button type="button" :class="{ 'is-active': historyRange === 6 }" @click="historyRange = 6">近 6 个月</button>
+          <button type="button" :class="{ 'is-active': historyRange === 12 }" @click="historyRange = 12">近 12 个月</button>
+        </div>
+      </template>
+
+      <div ref="historyChartEl" class="budget-history-chart" />
+
+      <div class="history-table-wrap">
+        <table class="history-table tnum">
+          <thead>
+            <tr>
+              <th>月份</th>
+              <th>基础预算</th>
+              <th>结转</th>
+              <th>实际支出</th>
+              <th>执行差额</th>
+              <th>使用率</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in historyRows.slice().reverse()" :key="row.month">
+              <td>{{ row.month }}</td>
+              <td>{{ formatMoney(row.budget) }}</td>
+              <td>{{ row.rollover > 0 ? `+${formatMoney(row.rollover)}` : "—" }}</td>
+              <td class="amt-expense">{{ formatMoney(row.actual) }}</td>
+              <td :class="row.variance < 0 ? 'amt-over' : 'amt-ok'">
+                {{ row.variance >= 0 ? `余 ${formatMoney(row.variance)}` : `超 ${formatMoney(Math.abs(row.variance))}` }}
+              </td>
+              <td>{{ row.effectiveBudget > 0 ? `${row.usedPercent}%` : "—" }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </WalletPanel>
 
     <!-- 分类预算明细与预警 -->
@@ -287,6 +459,14 @@ function openCategoryExpense(catName: string, icon: string) {
 
 <style scoped lang="scss">
 .category-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.rollover-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ht-ink-secondary); }
+.rollover-pill { display: inline-flex; align-items: center; padding: 2px 8px; margin-left: 6px; border-radius: var(--ht-radius-pill); background: var(--ht-money-income-bg); color: var(--ht-money-income-ink); font-size: 11.5px; font-weight: 600; }
+.budget-history-chart { width: 100%; height: 220px; }
+.history-table-wrap { overflow-x: auto; margin-top: 12px; border-top: 1px solid var(--ht-line); padding-top: 10px; }
+.history-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.history-table th, .history-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--ht-line); white-space: nowrap; }
+.history-table th:first-child, .history-table td:first-child { text-align: left; }
+.history-table th { font-size: 11.5px; color: var(--ht-ink-muted); font-weight: 600; }
 .budget-edit-btn {
   height: 30px;
   padding: 0 12px;

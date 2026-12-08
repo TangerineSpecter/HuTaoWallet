@@ -14,12 +14,12 @@
 <p align="center">
     <a href="#">
         <img src="https://img.shields.io/badge/HuTao Wallet-0.0.1-green.svg" alt="HuTaoWallet version">
-    </a>        
+    </a>
     <a href="#">
         <img src="https://img.shields.io/badge/Vue-3.2.47-green.svg" alt="Vue Version">
     </a>
-      <a href="#">
-        <img src="https://img.shields.io/badge/Element Plus-2.3.2-green.svg" alt="Element Plus Version">
+    <a href="#">
+        <img src="https://img.shields.io/badge/Fastify%20%2B%20SQLite-local-blue.svg" alt="Backend">
     </a>
 </p>
 
@@ -46,10 +46,9 @@
 ## 相关技术
 
 **搭建框架：**
-- Vue：3.2.47
-- Element-plus：2.3.2
-- saas：1.61.0
-- icon-park：1.4.2
+- Vue 3 + TypeScript + Vite + Pinia
+- ECharts（按需引入）+ `@icon-park/vue-next`
+- Fastify + Drizzle ORM + SQLite（后端服务）
 
 ## 本地开发
 

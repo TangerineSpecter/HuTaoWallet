@@ -20,7 +20,8 @@ function defaults(): Resources {
     accounts: { assets: [], debts: [] },
     reminders: [],
     'periodic-rules': [],
-    budgets: { monthly: 0, categories: {} },
+    budgets: { monthly: 0, categories: {}, rollover: false, byBook: {} },
+    templates: [],
     settings: {
       currentBook: defaultBook, baseCurrency: 'CNY', weekStart: '周一',
       billReminder: true, budgetReminder: true,
@@ -114,14 +115,35 @@ function migrateLegacy(sqlite: Database.Database, save: (key: string, value: unk
 }
 
 interface Named { id: string; name: string }
-interface WalletAccount extends Named { currency: string }
+interface WalletAccount extends Named {
+  currency: string
+  category?: string
+  type?: string
+  creditLimit?: number
+  repayDay?: number
+  billing?: {
+    statements: Array<{ closedOn: string; dueOn: string }>
+    installments: Array<{ id: string }>
+  }
+}
 interface RecordLink {
   id: string; book: string; account: string; type: number; tags?: string[]
   toAccount?: string; debtAccount?: string; originalAmount?: number; originalCurrency?: string; exchangeRate?: number
   amount: number; currency: string
   transferExchange?: TransferExchange
   balanceAdjustment?: 'balance-only' | 'cash-flow'
+  reimbursable?: boolean
+  reimbursementOf?: string
+  refundOf?: string
+  settledSourceAmount?: number
   occurrence?: string; balanceEffects?: Array<{ accountId: string; cents: number }>
+}
+interface TemplateLink { id: string; book?: string }
+interface BudgetConfig {
+  monthly: number
+  categories: Record<string, number>
+  rollover?: boolean
+  byBook?: Record<string, { monthly: number; categories: Record<string, number>; rollover?: boolean }>
 }
 
 interface RecordChanges {
@@ -146,17 +168,34 @@ function applyRecordChanges(records: Array<RecordLink & { date: string }>, chang
 function validateLinks(resources: Resources) {
   const books = resources.books as Named[]
   const tags = resources.tags as Named[]
-  const { assets, debts } = resources.accounts as { assets: WalletAccount[]; debts: Array<WalletAccount & { billing?: {
-    statements: Array<{ closedOn: string; dueOn: string }>; installments: Array<{ id: string }>
-  } }> }
+  const { assets, debts } = resources.accounts as { assets: WalletAccount[]; debts: WalletAccount[] }
   const records = resources.records as RecordLink[]
+  const templates = (resources.templates ?? []) as TemplateLink[]
+  const budgets = resources.budgets as BudgetConfig
   for (const collection of [books, tags, [...assets, ...debts]]) {
     if (new Set(collection.map(item => item.id)).size !== collection.length ||
         new Set(collection.map(item => item.name)).size !== collection.length) {
       return '名称或 ID 已存在'
     }
   }
+  if (new Set(templates.map(item => item.id)).size !== templates.length) return '模板 ID 已存在'
+  const receivableTypes = new Set(['借出', '押金', '代垫', '应收款'])
+  const standardAssetTypes = new Set(['电子钱包', '储蓄卡', '充值账户', '理财账户'])
+  for (const asset of assets) {
+    if (asset.category === '应收应付') {
+      if (!asset.type || !receivableTypes.has(asset.type)) return '应收账户类型无效'
+    } else if (asset.type && !standardAssetTypes.has(asset.type)) {
+      return '资产账户类型无效'
+    }
+  }
   for (const debt of debts) {
+    if (debt.category === '应收应付') {
+      if (debt.billing || debt.creditLimit !== undefined || debt.repayDay !== undefined) {
+        return '应付往来账户不能配置信用卡账单、还款日或授信额度'
+      }
+      if (debt.type && debt.type !== '借入' && debt.type !== '应付款') return '应付账户类型无效'
+      continue
+    }
     const billing = debt.billing
     if (!billing) continue
     if (new Set(billing.statements.map(item => item.closedOn)).size !== billing.statements.length ||
@@ -177,9 +216,26 @@ function validateLinks(resources: Resources) {
   const currentBook = (resources.settings as { currentBook: string }).currentBook
   if (!bookNames.has(currentBook)) return '当前账本不存在'
   if (Object.keys(resources.categories as object).some(book => !bookNames.has(book))) return '分类所在账本不存在'
+  if (budgets?.byBook && Object.keys(budgets.byBook).some(book => !bookNames.has(book))) return '预算所在账本不存在'
+  if (templates.some(tpl => tpl.book && !bookNames.has(tpl.book))) return '模板所在账本不存在'
   for (const rule of rules) {
     if (rule.book && !bookNames.has(rule.book)) return '周期规则所在账本不存在'
-    if (rule.autoPost && (!rule.startsOn || !rule.book || (!assetNames.has(rule.account) && !debtNames.has(rule.account)))) return '自动入账规则缺少有效账本、账户或开始日期'
+    if (rule.kind === '转账' && (!rule.toAccount || rule.toAccount === rule.account ||
+        (!assetNames.has(rule.toAccount) && !debtNames.has(rule.toAccount)))) {
+      return '周期转账规则缺少有效的转入账户'
+    }
+    if (rule.frequency === 'weekly' && (!rule.weekday || rule.weekday < 1 || rule.weekday > 7)) {
+      return '每周周期规则需要有效的星期设置'
+    }
+    if (rule.frequency === 'quarterly' && rule.monthOfYear !== undefined && (rule.monthOfYear < 1 || rule.monthOfYear > 3)) {
+      return '每季周期规则的季度月份偏移必须在 1 到 3 之间'
+    }
+    if (rule.frequency === 'yearly' && (!rule.monthOfYear || rule.monthOfYear < 1 || rule.monthOfYear > 12)) {
+      return '每年周期规则需要有效的月份设置'
+    }
+    if (rule.autoPost && (!rule.startsOn || !rule.book || (!assetNames.has(rule.account) && !debtNames.has(rule.account)))) {
+      return '自动入账规则缺少有效账本、账户或开始日期'
+    }
   }
   for (const record of records) {
     if (record.balanceEffects && (record.balanceEffects.some(effect => !accountIds.has(effect.accountId)) ||
@@ -187,6 +243,11 @@ function validateLinks(resources: Resources) {
     if (!bookNames.has(record.book)) return '记录所在账本不存在'
     if (!assetNames.has(record.account) && !debtNames.has(record.account)) return '记录账户不存在'
     if (record.tags?.some(tag => !tagNames.has(tag))) return '记录标签不存在'
+    if (record.reimbursable && record.type !== 0) return '仅支出记录可标记为待报销'
+    if (record.reimbursementOf && record.refundOf) return '同一条记录不能同时关联报销和退款'
+    if ((record.reimbursementOf || record.refundOf) && record.type !== 1) return '仅收入记录可关联报销或退款来源'
+    if (record.reimbursementOf === record.id || record.refundOf === record.id) return '记录不能关联自身'
+    if (record.settledSourceAmount !== undefined && !record.reimbursementOf && !record.refundOf) return '折抵源金额仅用于报销或退款记录'
     if (Boolean(record.originalAmount) !== Boolean(record.originalCurrency)) return '原币种和金额应同时提供'
     if (record.exchangeRate !== undefined && (!record.originalCurrency || record.originalCurrency === record.currency)) return '入账汇率需要两个不同的币种'
     if (record.balanceAdjustment) {
@@ -290,6 +351,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
     return true
   })
 
+  const loadMarketRates = sqlite.prepare<[], { code: string; rate_to_cny: string }>('SELECT code, rate_to_cny FROM exchange_rates')
   const postDue = sqlite.transaction(() => {
     const current = read()
     const resources = current.resources
@@ -299,7 +361,31 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
     const { assets, debts } = resources.accounts as { assets: Accounts; debts: Accounts }
     const records = resources.records as Parameters<typeof runPeriodicRules>[1]
     const settings = resources.settings as { currentBook: string; skippedOccurrences?: string[] }
-    const result = runPeriodicRules(rules, records, [...assets, ...debts], settings.currentBook, shanghaiToday(), settings.skippedOccurrences)
+    const overrides = (resources['rate-overrides'] ?? {}) as Record<string, { rateToCny: number }>
+    const rates = new Map<string, number>([['CNY', 1]])
+    for (const row of loadMarketRates.all()) {
+      const value = Number(row.rate_to_cny)
+      if (Number.isFinite(value) && value > 0) rates.set(row.code, value)
+    }
+    for (const [code, item] of Object.entries(overrides)) {
+      if (Number.isFinite(item?.rateToCny) && item.rateToCny > 0) rates.set(code, item.rateToCny)
+    }
+    const rateLookup = (from: string, to: string) => {
+      if (from === to) return 1
+      const fromRate = rates.get(from)
+      const toRate = rates.get(to)
+      return fromRate && toRate ? fromRate / toRate : NaN
+    }
+    const debtIds = new Set(debts.map(item => item.id))
+    const result = runPeriodicRules(
+      rules,
+      records,
+      [...assets, ...debts],
+      settings.currentBook,
+      shanghaiToday(),
+      settings.skippedOccurrences,
+      { debtIds, rateLookup },
+    )
     if (!result.changed) return
     save('periodic-rules', result.rules)
     if (result.posted.length) {
@@ -345,19 +431,20 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
       return result
     },
   )
-  app.post<{ Body: { revision: number; version: 1; resources: Resources } }>(
+  app.post<{ Body: { revision: number; version: 1; resources: Partial<Resources> & Omit<Resources, 'templates'> } }>(
     `${prefix}/wallet/restore`, { bodyLimit: 32 * 1024 * 1024, schema: { body: backupRestoreSchema } },
     async ({ body }, reply) => archives.serialize(async () => {
       const current = read()
       if (current.revision !== body.revision) return reply.code(409).send({ message: '账本已更新，请载入最新数据后再恢复' })
-      const message = validateLinks(body.resources)
+      const normalized: Resources = { ...defaults(), ...body.resources, templates: body.resources.templates ?? [] }
+      const message = validateLinks(normalized)
       if (message) return reply.code(422).send({ message })
       try {
         await archives.saveRecovery(current.resources)
       } catch {
         return reply.code(500).send({ message: '无法保存恢复前备份，请检查磁盘可用空间和权限。' })
       }
-      const result = update.immediate(body.revision, body.resources)
+      const result = update.immediate(body.revision, normalized)
       if (result.conflict) return reply.code(409).send({ message: '账本已更新，请载入最新数据后再恢复' })
       if (result.message) return reply.code(422).send({ message: result.message })
       return read()
