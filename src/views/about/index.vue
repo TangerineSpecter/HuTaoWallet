@@ -11,6 +11,7 @@ import {
 } from "@icon-park/vue-next";
 import WalletPage from "@/components/wallet/WalletPage.vue";
 import WalletPanel from "@/components/wallet/WalletPanel.vue";
+import SystemUpdatePanel from "@/views/about/SystemUpdatePanel.vue";
 import { isMockMode } from "@/mock";
 import { useLedgerStore } from "@/store/ledger";
 import pkg from "../../../package.json";
@@ -167,6 +168,9 @@ const tips = [
         </div>
       </div>
     </section>
+
+    <!-- 版本检测与一键更新 -->
+    <SystemUpdatePanel />
 
     <!-- 核心功能导览卡片网格 -->
     <WalletPanel title="功能导览" subtitle="覆盖记账、多账本、四类账户与多维统计">

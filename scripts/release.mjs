@@ -16,7 +16,7 @@ const FILES = {
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
 const README_BADGE_RE = /(https:\/\/img\.shields\.io\/badge\/Version-v)([^\s?]+?)(-E06C66\?style=flat)/
-const README_SECTION_RE = /(## 当前系统版本\r?\n```\r?\n)([^\r\n]+)(\r?\n```)/
+const README_SECTION_RE = /(## 当前系统版本(?:\r?\n)+```\r?\n)([^\r\n]+)(\r?\n```)/
 
 function printHelp() {
   console.log(`HuTao Wallet 一键发版与版本同步工具

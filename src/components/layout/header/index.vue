@@ -14,10 +14,12 @@
           <router-link
             to="/about"
             class="brand__version tnum"
-            :title="`当前版本 v${appVersion} · 点击查看关于`"
+            :class="{ 'has-update': hasUpdate }"
+            :title="hasUpdate ? `发现新版本 ${latestTag} · 点击前往关于页一键更新` : `当前版本 v${appVersion} · 点击查看关于`"
           >
             <span class="brand__version-dot" aria-hidden="true" />
             <span>v{{ appVersion }}</span>
+            <span v-if="hasUpdate" class="brand__update-badge">有新版</span>
           </router-link>
         </div>
       </div>
@@ -251,9 +253,11 @@ import {
 import { isMockMode } from "@/mock";
 import { menuList } from "@/components/layout/menu/menuData";
 import { useLedgerStore, type QuickTemplate } from "@/store/ledger";
+import { useSystemUpdate } from "@/composables/useSystemUpdate";
 import pkg from "../../../../package.json";
 
 const appVersion = pkg.version;
+const { hasUpdate, latestTag, fetchStatus: fetchSystemUpdate } = useSystemUpdate();
 const route = useRoute();
 const router = useRouter();
 const ledger = useLedgerStore();
@@ -438,6 +442,9 @@ function handleShortcutKeydown(event: KeyboardEvent) {
 onMounted(() => {
   document.addEventListener("click", handleDocumentClick);
   window.addEventListener("keydown", handleShortcutKeydown);
+  if (!isMockMode) {
+    void fetchSystemUpdate();
+  }
 });
 onUnmounted(() => {
   document.removeEventListener("click", handleDocumentClick);
@@ -533,6 +540,10 @@ onUnmounted(() => {
   &:hover {
     color: var(--ht-accent);
   }
+
+  &.has-update {
+    color: var(--ht-expense, #e8807b);
+  }
 }
 
 .brand__version-dot {
@@ -542,6 +553,22 @@ onUnmounted(() => {
   background: var(--ht-accent);
   opacity: 0.85;
   flex: none;
+
+  .has-update & {
+    background: var(--ht-expense, #e8807b);
+    box-shadow: 0 0 0 3px rgba(232, 128, 123, 0.24);
+  }
+}
+
+.brand__update-badge {
+  margin-left: 2px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(232, 128, 123, 0.16);
+  color: #c24b46;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
 }
 
 .brand-sep {

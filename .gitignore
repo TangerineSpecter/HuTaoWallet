@@ -13,6 +13,8 @@ dist
 dist-ssr
 *.local
 /server/data/
+.env.deploy
+.hutao-runtime/
 
 # Editor directories and files
 .vscode/*

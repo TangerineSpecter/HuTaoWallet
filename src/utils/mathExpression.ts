@@ -15,6 +15,11 @@ export function evaluateAmountExpression(raw: string): ExpressionResult {
   const normalized = trimmed
     .replace(/×/g, "*")
     .replace(/÷/g, "/")
+    .replace(/[−－]/g, "-")
+    .replace(/＋/g, "+")
+    .replace(/＊/g, "*")
+    .replace(/／/g, "/")
+    .replace(/．/g, ".")
     .replace(/（/g, "(")
     .replace(/）/g, ")")
     .replace(/，/g, ",")

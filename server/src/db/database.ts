@@ -23,8 +23,8 @@ function migrateDatabase(sqlite: Database.Database, path: string) {
   }
 }
 
-export function openMigratedDatabase() {
-  const path = resolve(serverRoot, process.env.HUTAO_DB_PATH || 'data/hutao.sqlite')
+export function openMigratedDatabase(customPath?: string) {
+  const path = resolve(serverRoot, customPath || process.env.HUTAO_DB_PATH || 'data/hutao.sqlite')
   let sqlite: Database.Database | undefined
 
   try {

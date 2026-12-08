@@ -52,6 +52,7 @@ test("amount expression parser evaluates arithmetic safely and rejects invalid i
   assert.deepEqual(evaluateAmountExpression("38+12"), { valid: true, value: 50, hasOperator: true });
   assert.deepEqual(evaluateAmountExpression("180 / 3"), { valid: true, value: 60, hasOperator: true });
   assert.deepEqual(evaluateAmountExpression("(45+15)×2"), { valid: true, value: 120, hasOperator: true });
+  assert.deepEqual(evaluateAmountExpression("100−25.5＋10÷2"), { valid: true, value: 79.5, hasOperator: true });
   assert.deepEqual(evaluateAmountExpression("99.5"), { valid: true, value: 99.5, hasOperator: false });
   assert.equal(evaluateAmountExpression("10/0").valid, false);
   assert.equal(evaluateAmountExpression("10-20").valid, false);

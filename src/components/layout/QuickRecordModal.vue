@@ -29,15 +29,18 @@
             <!-- 收支类型切换 -->
             <div class="type-tabs" role="tablist" aria-label="交易类型">
               <button
-                v-for="tab in typeOptions"
+                v-for="(tab, tabIdx) in typeOptions"
                 :key="tab.value"
+                :ref="(el) => setTypeTabRef(el, tabIdx)"
                 type="button"
                 role="tab"
                 class="type-tab"
                 :disabled="editingCalibration"
                 :class="[`type-tab--${tab.tone}`, { 'is-active': form.type === tab.value }]"
                 :aria-selected="form.type === tab.value"
+                :title="`${tab.label}（快捷键 Alt+${tabIdx + 1}）`"
                 @click="selectType(tab.value)"
+                @keydown="handleTypeTabKeydown($event, tabIdx)"
               >
                 {{ tab.label }}
               </button>
@@ -57,9 +60,25 @@
                     还清欠款 {{ ledger.formatCurrency(selectedDebtMeta.balance, selectedDebtMeta.currency, { bypassPrivacy: true }) }}
                   </button>
 
+                  <button
+                    v-if="!editingCalibration"
+                    type="button"
+                    class="keypad-toggle-btn"
+                    :class="{ 'is-active': keypadOpen }"
+                    :aria-expanded="keypadOpen"
+                    aria-label="切换内置计算器数字键盘"
+                    title="内置计算器小键盘（快捷键 Alt+K）"
+                    @mousedown.prevent
+                    @click="toggleKeypad"
+                  >
+                    <Calculator theme="outline" size="12" :stroke-width="3.2" />
+                    <span>小键盘</span>
+                  </button>
+
                   <!-- 定制清瓷币种切换下拉 -->
                   <div v-if="!transferPair && form.type !== 2" class="currency-pill-wrap" ref="currencyWrapRef">
                     <button
+                      ref="currencyTriggerRef"
                       type="button"
                       class="currency-pill tnum"
                       :class="{ 'is-open': currencyMenuOpen }"
@@ -68,6 +87,8 @@
                       aria-label="切换交易货币类型"
                       :disabled="editingCalibration"
                       @click="toggleCurrencyMenu"
+                      @keydown.down.prevent="openCurrencyMenuByKey"
+                      @keydown.up.prevent="openCurrencyMenuByKey"
                     >
                       <span class="currency-pill__code">{{ form.currency }}</span>
                       <span v-if="form.currency === ledger.baseCurrency" class="currency-pill__tag">主货币</span>
@@ -83,18 +104,23 @@
                     <Transition name="picker-pop">
                       <div
                         v-if="currencyMenuOpen"
+                        ref="currencyPopoverRef"
                         class="currency-popover"
                         role="listbox"
                         aria-label="选择交易货币"
                       >
                         <button
-                          v-for="item in ledger.exchangeRates"
+                          v-for="(item, itemIdx) in ledger.exchangeRates"
                           :key="item.code"
                           type="button"
                           role="option"
                           class="currency-option"
-                          :class="{ 'is-selected': form.currency === item.code }"
+                          :class="{
+                            'is-selected': form.currency === item.code,
+                            'is-highlighted': currencyActiveIdx === itemIdx,
+                          }"
                           :aria-selected="form.currency === item.code"
+                          @mouseenter="currencyActiveIdx = itemIdx"
                           @click="pickCurrency(item.code)"
                         >
                           <span class="currency-option__left">
@@ -129,20 +155,23 @@
               <label class="amount-box__input-row">
                 <span class="amount-box__currency tnum">{{ amountSymbol }}</span>
                 <input
+                  ref="amountInputRef"
                   v-model="form.amountText"
                   type="text"
-                  inputmode="decimal"
+                  :inputmode="keypadOpen ? 'none' : 'decimal'"
                   autocomplete="off"
                   :required="!legacyTransferWithoutAmount"
                   :readonly="editingCalibration"
                   placeholder="0.00（支持 38+12 算式）"
                   class="amount-box__input tnum"
                   @blur="settleAmountExpression"
+                  @keydown="handleAmountKeydown"
                 />
                 <span
                   v-if="amountEval.hasOperator && amountEval.valid"
                   class="amount-box__calc-chip tnum"
-                  title="点击填入计算结果"
+                  title="点击或按 = 填入计算结果"
+                  @mousedown.prevent
                   @click.prevent="settleAmountExpression"
                 >
                   = {{ amountEval.value.toFixed(2) }}
@@ -189,6 +218,20 @@
                   <span class="amount-box__converted" aria-live="polite">折合 {{ convertedPreviewText }}</span>
                 </template>
               </div>
+
+              <Transition name="keypad-slide">
+                <AmountKeypad
+                  v-if="keypadOpen && !editingCalibration"
+                  :has-operator="amountEval.hasOperator"
+                  :can-confirm="amountEval.valid || legacyTransferWithoutAmount"
+                  :saving="ledger.savingWallet || ledger.resettingWallet"
+                  @input="handleKeypadInput"
+                  @backspace="handleKeypadBackspace"
+                  @clear="handleKeypadClear"
+                  @evaluate="settleAmountExpression"
+                  @confirm="submitRecord"
+                />
+              </Transition>
             </div>
 
             <p v-if="legacyTransferWithoutAmount" class="record-legacy-note">
@@ -202,12 +245,15 @@
               <div class="field-group account-picker-wrap" ref="fromWrapRef">
                 <span class="field-label">转出账户</span>
                 <button
+                  ref="fromTriggerRef"
                   type="button"
                   class="account-trigger"
                   :class="{ 'is-open': activeAccountMenu === 'from' }"
                   :aria-expanded="activeAccountMenu === 'from'"
                   aria-haspopup="listbox"
                   @click="toggleAccountMenu('from')"
+                  @keydown.down.prevent="openAccountMenuByKey('from')"
+                  @keydown.up.prevent="openAccountMenuByKey('from')"
                 >
                   <span class="account-trigger__main">
                     <AccountIcon v-if="fromAccountMeta" class="account-mini-svg" :icon="fromAccountMeta.path" />
@@ -224,7 +270,7 @@
                 </button>
 
                 <Transition name="picker-pop">
-                  <div v-if="activeAccountMenu === 'from'" class="account-popover" role="listbox" aria-label="选择转出账户">
+                  <div v-if="activeAccountMenu === 'from'" ref="accountPopoverRef" class="account-popover" role="listbox" aria-label="选择转出账户">
                     <div
                       v-for="group in groupedTransferAccounts"
                       :key="group.category"
@@ -237,8 +283,12 @@
                         type="button"
                         role="option"
                         class="account-option"
-                        :class="{ 'is-selected': form.account === acc.name }"
+                        :class="{
+                          'is-selected': form.account === acc.name,
+                          'is-highlighted': activeAccountHighlightedName === acc.name,
+                        }"
                         :aria-selected="form.account === acc.name"
+                        @mouseenter="highlightAccountByName(acc.name)"
                         @click="pickTransferAccount('from', acc.name)"
                       >
                         <span class="account-option__left">
@@ -284,12 +334,15 @@
               <div class="field-group account-picker-wrap" ref="toWrapRef">
                 <span class="field-label">转入账户</span>
                 <button
+                  ref="toTriggerRef"
                   type="button"
                   class="account-trigger"
                   :class="{ 'is-open': activeAccountMenu === 'to' }"
                   :aria-expanded="activeAccountMenu === 'to'"
                   aria-haspopup="listbox"
                   @click="toggleAccountMenu('to')"
+                  @keydown.down.prevent="openAccountMenuByKey('to')"
+                  @keydown.up.prevent="openAccountMenuByKey('to')"
                 >
                   <span class="account-trigger__main">
                     <AccountIcon v-if="toAccountMeta" class="account-mini-svg" :icon="toAccountMeta.path" />
@@ -306,7 +359,7 @@
                 </button>
 
                 <Transition name="picker-pop">
-                  <div v-if="activeAccountMenu === 'to'" class="account-popover account-popover--right" role="listbox" aria-label="选择转入账户">
+                  <div v-if="activeAccountMenu === 'to'" ref="accountPopoverRef" class="account-popover account-popover--right" role="listbox" aria-label="选择转入账户">
                     <div
                       v-for="group in groupedTransferAccounts"
                       :key="group.category"
@@ -319,8 +372,12 @@
                         type="button"
                         role="option"
                         class="account-option"
-                        :class="{ 'is-selected': form.toAccount === acc.name }"
+                        :class="{
+                          'is-selected': form.toAccount === acc.name,
+                          'is-highlighted': activeAccountHighlightedName === acc.name,
+                        }"
                         :aria-selected="form.toAccount === acc.name"
+                        @mouseenter="highlightAccountByName(acc.name)"
                         @click="pickTransferAccount('to', acc.name)"
                       >
                         <span class="account-option__left">
@@ -351,12 +408,15 @@
               <div class="field-group account-picker-wrap" ref="payFromWrapRef">
                 <span class="field-label">付款账户</span>
                 <button
+                  ref="payFromTriggerRef"
                   type="button"
                   class="account-trigger"
                   :class="{ 'is-open': activeAccountMenu === 'payFrom' }"
                   :aria-expanded="activeAccountMenu === 'payFrom'"
                   aria-haspopup="listbox"
                   @click="toggleAccountMenu('payFrom')"
+                  @keydown.down.prevent="openAccountMenuByKey('payFrom')"
+                  @keydown.up.prevent="openAccountMenuByKey('payFrom')"
                 >
                   <span class="account-trigger__main">
                     <AccountIcon v-if="fromAccountMeta" class="account-mini-svg" :icon="fromAccountMeta.path" />
@@ -373,7 +433,7 @@
                 </button>
 
                 <Transition name="picker-pop">
-                  <div v-if="activeAccountMenu === 'payFrom'" class="account-popover" role="listbox" aria-label="选择付款账户">
+                  <div v-if="activeAccountMenu === 'payFrom'" ref="accountPopoverRef" class="account-popover" role="listbox" aria-label="选择付款账户">
                     <div
                       v-for="group in groupedAssetAccounts"
                       :key="group.category"
@@ -386,8 +446,12 @@
                         type="button"
                         role="option"
                         class="account-option"
-                        :class="{ 'is-selected': form.account === acc.name }"
+                        :class="{
+                          'is-selected': form.account === acc.name,
+                          'is-highlighted': activeAccountHighlightedName === acc.name,
+                        }"
                         :aria-selected="form.account === acc.name"
+                        @mouseenter="highlightAccountByName(acc.name)"
                         @click="pickPayFromAccount(acc.name)"
                       >
                         <span class="account-option__left">
@@ -427,12 +491,15 @@
               <div class="field-group account-picker-wrap" ref="debtWrapRef">
                 <span class="field-label">偿还欠款</span>
                 <button
+                  ref="debtTriggerRef"
                   type="button"
                   class="account-trigger"
                   :class="{ 'is-open': activeAccountMenu === 'debt' }"
                   :aria-expanded="activeAccountMenu === 'debt'"
                   aria-haspopup="listbox"
                   @click="toggleAccountMenu('debt')"
+                  @keydown.down.prevent="openAccountMenuByKey('debt')"
+                  @keydown.up.prevent="openAccountMenuByKey('debt')"
                 >
                   <span class="account-trigger__main">
                     <AccountIcon v-if="selectedDebtMeta" class="account-mini-svg" :icon="selectedDebtMeta.path" />
@@ -449,7 +516,7 @@
                 </button>
 
                 <Transition name="picker-pop">
-                  <div v-if="activeAccountMenu === 'debt'" class="account-popover account-popover--right" role="listbox" aria-label="选择偿还欠款账户">
+                  <div v-if="activeAccountMenu === 'debt'" ref="accountPopoverRef" class="account-popover account-popover--right" role="listbox" aria-label="选择偿还欠款账户">
                     <div
                       v-for="group in groupedDebtAccounts"
                       :key="group.category"
@@ -462,8 +529,12 @@
                         type="button"
                         role="option"
                         class="account-option"
-                        :class="{ 'is-selected': form.debtAccount === debt.name }"
+                        :class="{
+                          'is-selected': form.debtAccount === debt.name,
+                          'is-highlighted': activeAccountHighlightedName === debt.name,
+                        }"
                         :aria-selected="form.debtAccount === debt.name"
+                        @mouseenter="highlightAccountByName(debt.name)"
                         @click="pickDebtAccount(debt.name)"
                       >
                         <span class="account-option__left">
@@ -501,12 +572,14 @@
                 <span class="field-label">一级分类</span>
                 <div class="category-grid">
                   <button
-                    v-for="cat in filteredCategories"
+                    v-for="(cat, catIdx) in filteredCategories"
                     :key="cat.name"
+                    :ref="(el) => setCategoryChipRef(el, catIdx)"
                     type="button"
                     class="cat-chip"
                     :class="{ 'is-active': form.category === cat.name }"
                     @click="selectCategory(cat)"
+                    @keydown="handleCategoryKeydown($event, catIdx)"
                   >
                     <CategoryIcon
                       :icon="cat.icon"
@@ -522,12 +595,14 @@
                 <span class="field-label">二级分类</span>
                 <div class="subcat-row">
                   <button
-                    v-for="sub in activeSubCategories"
+                    v-for="(sub, subIdx) in activeSubCategories"
                     :key="sub.name"
+                    :ref="(el) => setSubCatPillRef(el, subIdx)"
                     type="button"
                     class="subcat-pill"
                     :class="{ 'is-active': form.subCategory === sub.name }"
                     @click="selectSubCategory(sub)"
+                    @keydown="handleSubCategoryKeydown($event, subIdx)"
                   >
                     <CategoryIcon
                       :icon="sub.icon"
@@ -545,6 +620,7 @@
               <label class="field-group">
                 <span class="field-label">账单名称</span>
                 <input
+                  ref="nameInputRef"
                   v-model.trim="form.name"
                   type="text"
                   maxlength="200"
@@ -557,6 +633,7 @@
               <div v-if="!isFlowMode" class="field-group account-picker-wrap" ref="singleWrapRef">
                 <span class="field-label">账户</span>
                 <button
+                  ref="singleTriggerRef"
                   type="button"
                   class="account-trigger"
                   :class="{ 'is-open': activeAccountMenu === 'single' }"
@@ -564,6 +641,8 @@
                   aria-haspopup="listbox"
                   :disabled="editingCalibration"
                   @click="toggleAccountMenu('single')"
+                  @keydown.down.prevent="openAccountMenuByKey('single')"
+                  @keydown.up.prevent="openAccountMenuByKey('single')"
                 >
                   <span class="account-trigger__main">
                     <AccountIcon v-if="fromAccountMeta" class="account-mini-svg" :icon="fromAccountMeta.path" />
@@ -582,6 +661,7 @@
                 <Transition name="picker-pop">
                   <div
                     v-if="activeAccountMenu === 'single'"
+                    ref="accountPopoverRef"
                     class="account-popover account-popover--up account-popover--right"
                     role="listbox"
                     aria-label="选择账户"
@@ -598,8 +678,12 @@
                         type="button"
                         role="option"
                         class="account-option"
-                        :class="{ 'is-selected': form.account === acc.name }"
+                        :class="{
+                          'is-selected': form.account === acc.name,
+                          'is-highlighted': activeAccountHighlightedName === acc.name,
+                        }"
                         :aria-selected="form.account === acc.name"
+                        @mouseenter="highlightAccountByName(acc.name)"
                         @click="pickSingleAccount(acc.name)"
                       >
                         <span class="account-option__left">
@@ -631,12 +715,16 @@
               <div class="field-group date-picker-wrap" ref="dateWrapRef">
                 <span class="field-label">日期</span>
                 <button
+                  ref="dateTriggerRef"
                   type="button"
                   class="date-trigger tnum"
                   :class="{ 'is-open': datePickerOpen }"
                   :aria-expanded="datePickerOpen"
                   :disabled="editingCalibration"
+                  title="选择日期（快捷键 Alt+D）"
                   @click="toggleDatePicker"
+                  @keydown.down.prevent="openDatePickerByKey"
+                  @keydown.up.prevent="openDatePickerByKey"
                 >
                   <span class="date-trigger__text">
                     {{ formattedDisplayDate }}
@@ -672,7 +760,10 @@
                           'is-outside': !cell.inMonth,
                           'is-today': cell.isToday,
                           'is-selected': form.date === cell.dateStr,
+                          'is-focused': dateCursorStr === cell.dateStr && form.date !== cell.dateStr,
                         }"
+                        @focus="dateCursorStr = cell.dateStr"
+                        @mouseenter="dateCursorStr = cell.dateStr"
                         @click="pickDate(cell.dateStr)"
                       >
                         {{ cell.day }}
@@ -751,6 +842,13 @@
             </p>
             <p v-if="templateSavedNotice" class="record-template-notice" role="status">{{ templateSavedNotice }}</p>
             <p v-if="submitError" class="record-submit-error" role="alert">{{ submitError }}</p>
+            <div class="kbd-hint-bar" aria-hidden="true">
+              <span><kbd>Alt</kbd>+<kbd>1~4</kbd> 类型</span>
+              <span><kbd>Alt</kbd>+<kbd>K</kbd> 小键盘</span>
+              <span><kbd>Alt</kbd>+<kbd>D</kbd> 日期</span>
+              <span><kbd>{{ isMac ? "⌘" : "Ctrl" }}</kbd>+<kbd>Enter</kbd> 保存</span>
+              <span><kbd>Esc</kbd> 关闭</span>
+            </div>
             <div class="modal-footer">
               <button
                 v-if="!editingCalibration"
@@ -776,9 +874,10 @@
 
 <script setup lang="ts">
 import AccountIcon from "@/components/wallet/AccountIcon.vue";
+import AmountKeypad from "@/components/layout/AmountKeypad.vue";
 import { walletToday } from "@/utils/walletDate";
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { Calculator, Close, CalendarThree, Left, Right, Down, Check } from "@icon-park/vue-next";
 import CategoryIcon from "@/components/wallet/CategoryIcon.vue";
 import { convertToAccountCents, currencyUnitCents, toAccountCents, transferCreditCents, type TransferExchange } from "../../../server/src/walletMoney";
 import { evaluateAmountExpression } from "@/utils/mathExpression";
@@ -794,6 +893,61 @@ const ledger = useLedgerStore();
 const TODAY_STR = walletToday();
 const [todayYear, todayMonth] = TODAY_STR.split("-").map(Number);
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const KEYPAD_STORAGE_KEY = "hutao-quick-record-keypad";
+
+function loadKeypadPreference(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const saved = window.localStorage.getItem(KEYPAD_STORAGE_KEY);
+    if (saved === "open") return true;
+    if (saved === "closed") return false;
+  } catch {
+    // 忽略存储读取异常
+  }
+  return window.innerWidth <= 640;
+}
+
+const keypadOpen = ref<boolean>(loadKeypadPreference());
+const amountInputRef = ref<HTMLInputElement | null>(null);
+const nameInputRef = ref<HTMLInputElement | null>(null);
+const currencyTriggerRef = ref<HTMLButtonElement | null>(null);
+const currencyPopoverRef = ref<HTMLElement | null>(null);
+const accountPopoverRef = ref<HTMLElement | null>(null);
+const dateTriggerRef = ref<HTMLButtonElement | null>(null);
+const singleTriggerRef = ref<HTMLButtonElement | null>(null);
+const fromTriggerRef = ref<HTMLButtonElement | null>(null);
+const toTriggerRef = ref<HTMLButtonElement | null>(null);
+const payFromTriggerRef = ref<HTMLButtonElement | null>(null);
+const debtTriggerRef = ref<HTMLButtonElement | null>(null);
+const typeTabRefs = ref<(HTMLButtonElement | null)[]>([]);
+const categoryChipRefs = ref<(HTMLButtonElement | null)[]>([]);
+const subCatPillRefs = ref<(HTMLButtonElement | null)[]>([]);
+
+function setTypeTabRef(el: unknown, index: number) {
+  typeTabRefs.value[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function setCategoryChipRef(el: unknown, index: number) {
+  categoryChipRefs.value[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function setSubCatPillRef(el: unknown, index: number) {
+  subCatPillRefs.value[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function toggleKeypad() {
+  if (editingCalibration.value) return;
+  keypadOpen.value = !keypadOpen.value;
+  try {
+    window.localStorage.setItem(KEYPAD_STORAGE_KEY, keypadOpen.value ? "open" : "closed");
+  } catch {
+    // 忽略存储写入异常
+  }
+  nextTick(() => {
+    amountInputRef.value?.focus();
+  });
+}
 
 const typeOptions: { label: string; value: RecordType; tone: string }[] = [
   { label: "支出", value: 0, tone: "expense" },
@@ -839,6 +993,135 @@ function settleAmountExpression() {
     form.amountText = String(amountEval.value.value);
   }
 }
+
+const isOperatorChar = (ch: string) => /^[+\-*/×÷]$/.test(ch);
+
+function updateAmountWithCaret(nextText: string, caretPos: number) {
+  form.amountText = nextText;
+  nextTick(() => {
+    const input = amountInputRef.value;
+    if (!input) return;
+    if (document.activeElement === input || (typeof window !== "undefined" && window.innerWidth > 640)) {
+      input.focus();
+      try {
+        input.setSelectionRange(caretPos, caretPos);
+      } catch {
+        // 忽略不支持选区的输入环境
+      }
+    }
+  });
+}
+
+function handleKeypadInput(token: string) {
+  if (editingCalibration.value) return;
+  const input = amountInputRef.value;
+  const raw = form.amountText;
+  const hasSelection = input && document.activeElement === input && input.selectionStart !== null && input.selectionEnd !== null;
+  let start = hasSelection ? (input.selectionStart as number) : raw.length;
+  let end = hasSelection ? (input.selectionEnd as number) : raw.length;
+
+  if (isOperatorChar(token)) {
+    if (start !== end) {
+      start = raw.length;
+      end = raw.length;
+    }
+    const before = raw.slice(0, start);
+    const after = raw.slice(end);
+    if (!before.trim()) return;
+    const trimmedBefore = before.replace(/\s+$/, "");
+    const lastChar = trimmedBefore.slice(-1);
+    if (isOperatorChar(lastChar)) {
+      const next = trimmedBefore.slice(0, -1) + token + after;
+      updateAmountWithCaret(next, trimmedBefore.length);
+      return;
+    }
+    if (lastChar === ".") {
+      const next = trimmedBefore.slice(0, -1) + token + after;
+      updateAmountWithCaret(next, trimmedBefore.length);
+      return;
+    }
+    const next = before + token + after;
+    updateAmountWithCaret(next, start + token.length);
+    return;
+  }
+
+  const before = raw.slice(0, start);
+  const after = raw.slice(end);
+  const segBefore = before.split(/[+\-*/×÷()]/).pop() ?? "";
+  const segAfter = after.split(/[+\-*/×÷()]/)[0] ?? "";
+
+  if (token === ".") {
+    if (segBefore.includes(".") || segAfter.includes(".")) return;
+    const insert = segBefore === "" ? "0." : ".";
+    updateAmountWithCaret(before + insert + after, start + insert.length);
+    return;
+  }
+
+  if (token === "00") {
+    if (segBefore === "") {
+      updateAmountWithCaret(before + "0" + after, start + 1);
+      return;
+    }
+    if (segBefore === "0") return;
+    updateAmountWithCaret(before + "00" + after, start + 2);
+    return;
+  }
+
+  // 单个数字 0-9
+  if (segBefore === "0") {
+    if (token === "0") return;
+    const next = before.slice(0, -1) + token + after;
+    updateAmountWithCaret(next, start);
+    return;
+  }
+
+  updateAmountWithCaret(before + token + after, start + token.length);
+}
+
+function handleKeypadBackspace() {
+  if (editingCalibration.value) return;
+  const input = amountInputRef.value;
+  const raw = form.amountText;
+  if (!raw) return;
+  const hasSelection = input && document.activeElement === input && input.selectionStart !== null && input.selectionEnd !== null;
+  const start = hasSelection ? (input.selectionStart as number) : raw.length;
+  const end = hasSelection ? (input.selectionEnd as number) : raw.length;
+  if (start !== end) {
+    updateAmountWithCaret(raw.slice(0, start) + raw.slice(end), start);
+    return;
+  }
+  if (start === 0) return;
+  updateAmountWithCaret(raw.slice(0, start - 1) + raw.slice(end), start - 1);
+}
+
+function handleKeypadClear() {
+  if (editingCalibration.value) return;
+  updateAmountWithCaret("", 0);
+}
+
+function handleAmountKeydown(event: KeyboardEvent) {
+  if (event.isComposing || editingCalibration.value) return;
+  if (event.key === "=" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    settleAmountExpression();
+    return;
+  }
+  if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (amountEval.value.hasOperator && amountEval.value.valid) {
+      event.preventDefault();
+      settleAmountExpression();
+      return;
+    }
+    if (!isFlowMode.value && !form.name.trim() && amountEval.value.valid) {
+      event.preventDefault();
+      nameInputRef.value?.focus();
+    }
+  }
+}
+
+const currencyActiveIdx = ref(0);
+const accountActiveIdx = ref(0);
+const dateCursorStr = ref(TODAY_STR);
 
 type AccountMenuKey = "single" | "from" | "to" | "payFrom" | "debt" | null;
 const activeAccountMenu = ref<AccountMenuKey>(null);
@@ -1055,16 +1338,100 @@ const pickerCells = computed(() => {
   });
 });
 
-function toggleAccountMenu(menu: Exclude<AccountMenuKey, null>) {
+const activeAccountOptions = computed<Array<{ name: string }>>(() => {
+  const menu = activeAccountMenu.value;
+  if (!menu) return [];
+  const groups =
+    menu === "single"
+      ? groupedSingleAccounts.value
+      : menu === "from" || menu === "to"
+        ? groupedTransferAccounts.value
+        : menu === "payFrom"
+          ? groupedAssetAccounts.value
+          : groupedDebtAccounts.value;
+  const list: Array<{ name: string }> = [];
+  for (const group of groups) {
+    for (const item of group.items) {
+      list.push({ name: item.name });
+    }
+  }
+  return list;
+});
+
+const activeAccountHighlightedName = computed(() => {
+  const list = activeAccountOptions.value;
+  if (!list.length) return "";
+  const clamped = Math.min(Math.max(accountActiveIdx.value, 0), list.length - 1);
+  return list[clamped]?.name ?? "";
+});
+
+function highlightAccountByName(name: string) {
+  const idx = activeAccountOptions.value.findIndex((item) => item.name === name);
+  if (idx >= 0) accountActiveIdx.value = idx;
+}
+
+function getAccountTriggerRef(menu: Exclude<AccountMenuKey, null>) {
+  if (menu === "single") return singleTriggerRef.value;
+  if (menu === "from") return fromTriggerRef.value;
+  if (menu === "to") return toTriggerRef.value;
+  if (menu === "payFrom") return payFromTriggerRef.value;
+  return debtTriggerRef.value;
+}
+
+function scrollHighlightedIntoView(container: HTMLElement | null) {
+  nextTick(() => {
+    const highlighted = container?.querySelector<HTMLElement>(".is-highlighted");
+    highlighted?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function openAccountMenu(menu: Exclude<AccountMenuKey, null>) {
   datePickerOpen.value = false;
   currencyMenuOpen.value = false;
-  activeAccountMenu.value = activeAccountMenu.value === menu ? null : menu;
+  activeAccountMenu.value = menu;
+  const selectedName = menu === "to" ? form.toAccount : menu === "debt" ? form.debtAccount : form.account;
+  const idx = activeAccountOptions.value.findIndex((item) => item.name === selectedName);
+  accountActiveIdx.value = idx >= 0 ? idx : 0;
+  scrollHighlightedIntoView(accountPopoverRef.value);
+}
+
+function toggleAccountMenu(menu: Exclude<AccountMenuKey, null>) {
+  if (activeAccountMenu.value === menu) {
+    activeAccountMenu.value = null;
+    return;
+  }
+  openAccountMenu(menu);
+}
+
+function openAccountMenuByKey(menu: Exclude<AccountMenuKey, null>) {
+  if (editingCalibration.value && menu === "single") return;
+  if (activeAccountMenu.value !== menu) {
+    openAccountMenu(menu);
+  }
+}
+
+function openCurrencyMenu() {
+  datePickerOpen.value = false;
+  activeAccountMenu.value = null;
+  currencyMenuOpen.value = true;
+  const idx = ledger.exchangeRates.findIndex((r) => r.code === form.currency);
+  currencyActiveIdx.value = idx >= 0 ? idx : 0;
+  scrollHighlightedIntoView(currencyPopoverRef.value);
 }
 
 function toggleCurrencyMenu() {
-  datePickerOpen.value = false;
-  activeAccountMenu.value = null;
-  currencyMenuOpen.value = !currencyMenuOpen.value;
+  if (currencyMenuOpen.value) {
+    currencyMenuOpen.value = false;
+    return;
+  }
+  openCurrencyMenu();
+}
+
+function openCurrencyMenuByKey() {
+  if (editingCalibration.value) return;
+  if (!currencyMenuOpen.value) {
+    openCurrencyMenu();
+  }
 }
 
 function pickCurrency(code: CurrencyCode) {
@@ -1127,17 +1494,56 @@ function swapTransferAccounts() {
   if (form.type === 2) form.currency = ledger.getAccountCurrency(form.account);
 }
 
-function toggleDatePicker() {
+function openDatePicker() {
   activeAccountMenu.value = null;
   currencyMenuOpen.value = false;
-  if (!datePickerOpen.value) {
-    const [y, m] = form.date.split("-").map(Number);
-    if (y && m) {
-      pickerYear.value = y;
-      pickerMonth.value = m;
-    }
+  const [y, m] = form.date.split("-").map(Number);
+  if (y && m) {
+    pickerYear.value = y;
+    pickerMonth.value = m;
   }
-  datePickerOpen.value = !datePickerOpen.value;
+  dateCursorStr.value = form.date;
+  datePickerOpen.value = true;
+}
+
+function toggleDatePicker() {
+  if (editingCalibration.value) return;
+  if (datePickerOpen.value) {
+    datePickerOpen.value = false;
+    return;
+  }
+  openDatePicker();
+}
+
+function openDatePickerByKey() {
+  if (editingCalibration.value) return;
+  if (!datePickerOpen.value) {
+    openDatePicker();
+  }
+}
+
+function shiftDateCursor(deltaDays: number) {
+  const base = dateCursorStr.value || form.date || TODAY_STR;
+  const [y, m, d] = base.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  const nextY = dt.getFullYear();
+  const nextM = dt.getMonth() + 1;
+  const nextD = dt.getDate();
+  dateCursorStr.value = formatDateStr(nextY, nextM, nextD);
+  pickerYear.value = nextY;
+  pickerMonth.value = nextM;
+}
+
+function shiftDateCursorByMonth(deltaMonths: number) {
+  const base = dateCursorStr.value || form.date || TODAY_STR;
+  const [y, m, d] = base.split("-").map(Number);
+  const targetFirst = new Date(y, m - 1 + deltaMonths, 1);
+  const targetYear = targetFirst.getFullYear();
+  const targetMonth = targetFirst.getMonth() + 1;
+  const maxDay = new Date(targetYear, targetMonth, 0).getDate();
+  dateCursorStr.value = formatDateStr(targetYear, targetMonth, Math.min(d, maxDay));
+  pickerYear.value = targetYear;
+  pickerMonth.value = targetMonth;
 }
 
 function shiftPickerMonth(delta: number) {
@@ -1148,10 +1554,12 @@ function shiftPickerMonth(delta: number) {
 
 function pickDate(dateStr: string) {
   form.date = dateStr;
+  dateCursorStr.value = dateStr;
   const [y, m] = dateStr.split("-").map(Number);
   pickerYear.value = y;
   pickerMonth.value = m;
   datePickerOpen.value = false;
+  nextTick(() => dateTriggerRef.value?.focus());
 }
 
 function pickRelativeDay(offsetDays: number) {
@@ -1231,21 +1639,246 @@ function toggleTag(tagName: string) {
   }
 }
 
+function handleTypeTabKeydown(event: KeyboardEvent, idx: number) {
+  if (editingCalibration.value) return;
+  let nextIdx = idx;
+  if (event.key === "ArrowRight") nextIdx = (idx + 1) % typeOptions.length;
+  else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + typeOptions.length) % typeOptions.length;
+  else if (event.key === "Home") nextIdx = 0;
+  else if (event.key === "End") nextIdx = typeOptions.length - 1;
+  else return;
+  event.preventDefault();
+  selectType(typeOptions[nextIdx].value);
+  nextTick(() => typeTabRefs.value[nextIdx]?.focus());
+}
+
+function handleCategoryKeydown(event: KeyboardEvent, idx: number) {
+  const list = filteredCategories.value;
+  if (!list.length) return;
+  const cols = 4;
+  let nextIdx = idx;
+  if (event.key === "ArrowRight") nextIdx = (idx + 1) % list.length;
+  else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + list.length) % list.length;
+  else if (event.key === "ArrowDown") nextIdx = Math.min(idx + cols, list.length - 1);
+  else if (event.key === "ArrowUp") nextIdx = Math.max(idx - cols, 0);
+  else if (event.key === "Home") nextIdx = 0;
+  else if (event.key === "End") nextIdx = list.length - 1;
+  else return;
+  event.preventDefault();
+  selectCategory(list[nextIdx]);
+  nextTick(() => categoryChipRefs.value[nextIdx]?.focus());
+}
+
+function handleSubCategoryKeydown(event: KeyboardEvent, idx: number) {
+  const list = activeSubCategories.value;
+  if (!list.length) return;
+  let nextIdx = idx;
+  if (event.key === "ArrowRight") nextIdx = (idx + 1) % list.length;
+  else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + list.length) % list.length;
+  else if (event.key === "Home") nextIdx = 0;
+  else if (event.key === "End") nextIdx = list.length - 1;
+  else return;
+  event.preventDefault();
+  selectSubCategory(list[nextIdx]);
+  nextTick(() => subCatPillRefs.value[nextIdx]?.focus());
+}
+
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key !== "Escape" || !ledger.recordModalOpen) return;
-  if (currencyMenuOpen.value) {
+  if (!ledger.recordModalOpen || event.isComposing) return;
+
+  // Cmd/Ctrl + Enter：随时保存账单
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    settleAmountExpression();
     currencyMenuOpen.value = false;
-    return;
-  }
-  if (activeAccountMenu.value) {
     activeAccountMenu.value = null;
-    return;
-  }
-  if (datePickerOpen.value) {
     datePickerOpen.value = false;
+    submitRecord();
     return;
   }
-  ledger.closeRecordModal();
+
+  // Alt/Option 组合快捷键（跨 macOS / Windows 统一用 event.code 识别）
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (!editingCalibration.value) {
+      const typeMap: Record<string, RecordType> = {
+        Digit1: 0,
+        Digit2: 1,
+        Digit3: 2,
+        Digit4: 3,
+      };
+      if (event.code in typeMap) {
+        event.preventDefault();
+        selectType(typeMap[event.code]);
+        return;
+      }
+      if (event.code === "KeyK") {
+        event.preventDefault();
+        toggleKeypad();
+        return;
+      }
+      if (event.code === "KeyD") {
+        event.preventDefault();
+        toggleDatePicker();
+        return;
+      }
+    }
+    if (event.code === "KeyX" && form.type === 2) {
+      event.preventDefault();
+      swapTransferAccounts();
+      return;
+    }
+  }
+
+  // 币种下拉键盘导航
+  if (currencyMenuOpen.value) {
+    const list = ledger.exchangeRates;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      currencyMenuOpen.value = false;
+      nextTick(() => currencyTriggerRef.value?.focus());
+      return;
+    }
+    if (!list.length) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      currencyActiveIdx.value = (currencyActiveIdx.value + 1) % list.length;
+      scrollHighlightedIntoView(currencyPopoverRef.value);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      currencyActiveIdx.value = (currencyActiveIdx.value - 1 + list.length) % list.length;
+      scrollHighlightedIntoView(currencyPopoverRef.value);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      currencyActiveIdx.value = 0;
+      scrollHighlightedIntoView(currencyPopoverRef.value);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      currencyActiveIdx.value = list.length - 1;
+      scrollHighlightedIntoView(currencyPopoverRef.value);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const chosen = list[currencyActiveIdx.value];
+      if (chosen) pickCurrency(chosen.code);
+      nextTick(() => currencyTriggerRef.value?.focus());
+      return;
+    }
+    return;
+  }
+
+  // 账户下拉键盘导航
+  if (activeAccountMenu.value) {
+    const menu = activeAccountMenu.value;
+    const list = activeAccountOptions.value;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      activeAccountMenu.value = null;
+      nextTick(() => getAccountTriggerRef(menu)?.focus());
+      return;
+    }
+    if (!list.length) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      accountActiveIdx.value = (accountActiveIdx.value + 1) % list.length;
+      scrollHighlightedIntoView(accountPopoverRef.value);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      accountActiveIdx.value = (accountActiveIdx.value - 1 + list.length) % list.length;
+      scrollHighlightedIntoView(accountPopoverRef.value);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      accountActiveIdx.value = 0;
+      scrollHighlightedIntoView(accountPopoverRef.value);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      accountActiveIdx.value = list.length - 1;
+      scrollHighlightedIntoView(accountPopoverRef.value);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const chosen = list[accountActiveIdx.value];
+      if (chosen) {
+        if (menu === "single") pickSingleAccount(chosen.name);
+        else if (menu === "from" || menu === "to") pickTransferAccount(menu, chosen.name);
+        else if (menu === "payFrom") pickPayFromAccount(chosen.name);
+        else pickDebtAccount(chosen.name);
+      }
+      nextTick(() => getAccountTriggerRef(menu)?.focus());
+      return;
+    }
+    return;
+  }
+
+  // 日历浮层键盘导航
+  if (datePickerOpen.value) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      datePickerOpen.value = false;
+      nextTick(() => dateTriggerRef.value?.focus());
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      shiftDateCursor(-1);
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      shiftDateCursor(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      shiftDateCursor(-7);
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      shiftDateCursor(7);
+      return;
+    }
+    if (event.key === "PageUp") {
+      event.preventDefault();
+      shiftDateCursorByMonth(-1);
+      return;
+    }
+    if (event.key === "PageDown") {
+      event.preventDefault();
+      shiftDateCursorByMonth(1);
+      return;
+    }
+    if ((event.key === "t" || event.key === "T") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      pickRelativeDay(0);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      if (event.target instanceof HTMLElement && event.target.closest(".dp-nav, .dp-quick")) return;
+      event.preventDefault();
+      pickDate(dateCursorStr.value || form.date);
+      return;
+    }
+    return;
+  }
+
+  if (event.key === "Escape") {
+    event.preventDefault();
+    ledger.closeRecordModal();
+  }
 }
 
 function handleDocumentClick(event: MouseEvent) {
@@ -1340,6 +1973,20 @@ watch(
       pickerYear.value = y;
       pickerMonth.value = m;
     }
+    dateCursorStr.value = form.date;
+
+    nextTick(() => {
+      if (editingCalibration.value) {
+        nameInputRef.value?.focus();
+        return;
+      }
+      const input = amountInputRef.value;
+      if (!input) return;
+      input.focus();
+      if (form.amountText) {
+        input.select();
+      }
+    });
   }
 );
 
@@ -1872,6 +2519,33 @@ function submitRecord() {
   font-weight: 500;
 }
 
+.keypad-toggle-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface-subtle);
+  color: var(--ht-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+    color: var(--ht-ink);
+  }
+
+  &.is-active {
+    background: var(--modal-tone-bg);
+    border-color: var(--modal-tone-border);
+    color: var(--modal-tone-text);
+  }
+}
+
 .currency-pill-wrap {
   position: relative;
 }
@@ -1957,12 +2631,17 @@ function submitRecord() {
   text-align: left;
   transition: background 0.12s ease;
 
-  &:hover {
+  &:hover,
+  &.is-highlighted {
     background: var(--ht-surface-subtle);
   }
 
   &.is-selected {
     background: var(--modal-tone-bg);
+
+    &.is-highlighted {
+      box-shadow: inset 0 0 0 1px var(--modal-tone-border);
+    }
 
     .currency-option__title {
       color: var(--modal-tone-text);
@@ -2373,12 +3052,17 @@ function submitRecord() {
   text-align: left;
   transition: background 0.12s ease;
 
-  &:hover {
+  &:hover,
+  &.is-highlighted {
     background: var(--ht-surface-subtle);
   }
 
   &.is-selected {
     background: var(--modal-tone-bg);
+
+    &.is-highlighted {
+      box-shadow: inset 0 0 0 1px var(--modal-tone-border);
+    }
 
     .account-option__name {
       color: var(--modal-tone-text);
@@ -2579,6 +3263,13 @@ function submitRecord() {
     font-weight: 700;
   }
 
+  &.is-focused {
+    border-color: var(--modal-tone);
+    box-shadow: 0 0 0 2px var(--modal-tone-ring);
+    color: var(--ht-ink);
+    font-weight: 650;
+  }
+
   &.is-selected {
     background: var(--modal-tone);
     border-color: var(--modal-tone);
@@ -2769,6 +3460,53 @@ function submitRecord() {
   flex: none;
 }
 
+.kbd-hint-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 12px;
+  font-size: 10.5px;
+  color: var(--ht-ink-muted);
+  line-height: 1.4;
+  user-select: none;
+
+  span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--ht-line-strong);
+    background: var(--ht-surface-subtle);
+    color: var(--ht-ink-secondary);
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+  }
+}
+
+.keypad-slide-enter-active,
+.keypad-slide-leave-active {
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top center;
+}
+
+.keypad-slide-enter-from,
+.keypad-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scaleY(0.96);
+}
+
 .picker-pop-enter-active,
 .picker-pop-leave-active {
   transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
@@ -2778,6 +3516,12 @@ function submitRecord() {
 .picker-pop-leave-to {
   opacity: 0;
   transform: translateY(4px) scale(0.98);
+}
+
+@media (max-width: 640px) {
+  .kbd-hint-bar {
+    display: none;
+  }
 }
 
 @media (max-width: 520px) {

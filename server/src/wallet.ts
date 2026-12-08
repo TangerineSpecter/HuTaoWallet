@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 import type { FastifyInstance } from 'fastify'
-import { registerWalletArchives } from './walletArchives.js'
+import { registerWalletArchives, type WalletArchivesOptions } from './walletArchives.js'
 import { backupRestoreSchema, patchSchema, resetSchema, resourceSchemas } from './walletSchemas.js'
 
 import { runPeriodicRules, shanghaiToday, type PeriodicRule } from './walletSchedule.js'
@@ -297,7 +297,13 @@ function preservesAccountCurrencies(current: Resources, nextAccounts: unknown) {
   })
 }
 
-export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Database, onReset: () => void, databasePath: string) {
+export function registerWalletRoutes(
+  app: FastifyInstance,
+  sqlite: Database.Database,
+  onReset: () => void,
+  databasePath: string,
+  archiveOptions?: WalletArchivesOptions,
+) {
   const store = sqlite.prepare<[string, string]>(`
     INSERT INTO wallet_resources (name, value) VALUES (?, ?)
     ON CONFLICT(name) DO UPDATE SET value = excluded.value
@@ -386,17 +392,18 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
       settings.skippedOccurrences,
       { debtIds, rateLookup },
     )
-    if (!result.changed) return
+    if (!result.changed) return false
     save('periodic-rules', result.rules)
     if (result.posted.length) {
       save('records', [...result.posted, ...records].sort((left, right) => right.date.localeCompare(left.date)))
       save('accounts', { assets: result.accounts.slice(0, assets.length), debts: result.accounts.slice(assets.length) })
     }
     advanceVersion.run()
+    return true
   })
   function tick() {
     try {
-      postDue.immediate()
+      if (postDue.immediate()) archives.notifyDataChanged()
     } catch (error) {
       app.log.error({ err: error }, '周期账单自动入账失败')
     }
@@ -408,7 +415,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
   })
   app.addHook('preClose', async () => clearInterval(schedule))
 
-  const archives = registerWalletArchives(app, databasePath, read)
+  const archives = registerWalletArchives(app, databasePath, read, archiveOptions)
 
   app.get(`${prefix}/wallet`, async (request, reply) => {
     const etag = `"wallet-${getVersion.get()!.revision}"`
@@ -428,6 +435,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
       const result = update.immediate(body.revision, body.changes ?? {}, body.recordChanges, true)
       if (result.conflict) return reply.code(409).send({ message: '数据已更新，请载入最新数据后再修改' })
       if (result.message) return reply.code(422).send({ message: result.message })
+      archives.notifyDataChanged()
       return result
     },
   )
@@ -447,6 +455,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
       const result = update.immediate(body.revision, normalized)
       if (result.conflict) return reply.code(409).send({ message: '账本已更新，请载入最新数据后再恢复' })
       if (result.message) return reply.code(422).send({ message: result.message })
+      archives.notifyDataChanged()
       return read()
     }),
   )
@@ -464,6 +473,7 @@ export function registerWalletRoutes(app: FastifyInstance, sqlite: Database.Data
           : '重置账本失败，请重试。' })
       }
       onReset()
+      archives.notifyDataChanged()
       return read()
     }),
   )
