@@ -12,15 +12,43 @@
 </div>
 
 <p align="center">
-    <a href="#">
-        <img src="https://img.shields.io/badge/HuTao Wallet-0.0.1-green.svg" alt="HuTaoWallet version">
-    </a>
-    <a href="#">
-        <img src="https://img.shields.io/badge/Vue-3.2.47-green.svg" alt="Vue Version">
-    </a>
-    <a href="#">
-        <img src="https://img.shields.io/badge/Fastify%20%2B%20SQLite-local-blue.svg" alt="Backend">
-    </a>
+  <a href="https://github.com/TangerineSpecter/HuTaoWallet/releases">
+    <img src="https://img.shields.io/badge/Version-v0.1.0-E06C66?style=flat&logo=gitbook&logoColor=white" alt="HuTao Wallet Version">
+  </a>
+  <a href="https://github.com/TangerineSpecter/HuTaoWallet/releases/latest">
+    <img src="https://img.shields.io/github/v/release/TangerineSpecter/HuTaoWallet?display_name=tag&sort=semver&style=flat&logo=github&label=Release&color=6D59FE" alt="GitHub Release">
+  </a>
+  <a href="https://github.com/TangerineSpecter/HuTaoWallet/blob/master/LICENSE">
+    <img src="https://img.shields.io/github/license/TangerineSpecter/HuTaoWallet?style=flat&color=3B95F5" alt="License">
+  </a>
+  <a href="https://github.com/TangerineSpecter/HuTaoWallet/stargazers">
+    <img src="https://img.shields.io/github/stars/TangerineSpecter/HuTaoWallet?style=flat&logo=github&color=3BB28A" alt="GitHub Stars">
+  </a>
+  <a href="https://github.com/TangerineSpecter/HuTaoWallet/commits/master">
+    <img src="https://img.shields.io/github/last-commit/TangerineSpecter/HuTaoWallet?style=flat&logo=git&color=6D59FE" alt="Last Commit">
+  </a>
+  <br/>
+  <a href="https://nodejs.org/">
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D24-339933?style=flat&logo=nodedotjs&logoColor=white" alt="Node.js">
+  </a>
+  <a href="https://vuejs.org/">
+    <img src="https://img.shields.io/badge/Vue-3.2-4FC08D?style=flat&logo=vuedotjs&logoColor=white" alt="Vue">
+  </a>
+  <a href="https://www.typescriptlang.org/">
+    <img src="https://img.shields.io/badge/TypeScript-4.9-3178C6?style=flat&logo=typescript&logoColor=white" alt="TypeScript">
+  </a>
+  <a href="https://vitejs.dev/">
+    <img src="https://img.shields.io/badge/Vite-4.2-646CFF?style=flat&logo=vite&logoColor=white" alt="Vite">
+  </a>
+  <a href="https://pinia.vuejs.org/">
+    <img src="https://img.shields.io/badge/Pinia-2.0-FFD859?style=flat&logo=pinia&logoColor=2c3e50" alt="Pinia">
+  </a>
+  <a href="https://fastify.dev/">
+    <img src="https://img.shields.io/badge/Fastify-5.x-000000?style=flat&logo=fastify&logoColor=white" alt="Fastify">
+  </a>
+  <a href="https://orm.drizzle.team/">
+    <img src="https://img.shields.io/badge/SQLite-Drizzle%20ORM-003B57?style=flat&logo=sqlite&logoColor=white" alt="SQLite + Drizzle ORM">
+  </a>
 </p>
 
 <div align="center">
@@ -40,7 +68,7 @@
 
 ## 当前系统版本
 ```
-0.0.1
+0.1.0
 ```
 
 ## 相关技术
@@ -84,6 +112,19 @@ npm run preview:mock
 ```
 
 演示产物写入 `dist-mock/`。`npm run build` 构建真实接口模式的产物，预览时需同时运行 Fastify。
+
+## 版本发布
+
+项目通过 `scripts/release.mjs` 统一管理系统版本号（`package.json`、`server/package.json`、`package-lock.json`，前端顶栏与「关于」页自动读取 `package.json` 版本）与 `README.md` 版本铭牌及说明，并自动完成校验、提交、打 Tag 与推送：
+
+```sh
+npm run release -- 0.1.0          # 升级到指定版本，构建测试后提交、打 v0.1.0 tag 并推送
+npm run release -- patch          # 按语义化版本递增（支持 patch / minor / major）
+npm run release -- 0.1.0 --no-push # 仅本地提交并打 tag，暂不推送远端
+npm run release -- --check        # 检查各配置文件与 README 版本号是否一致
+```
+
+推送 `v*` 标签到 GitHub 后，`.github/workflows/release.yml` 会自动校验版本一致性、执行测试与构建并创建对应的 GitHub Release。
 
 ## 账本接口
 
