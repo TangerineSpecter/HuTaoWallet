@@ -11,18 +11,43 @@
       >
         <div class="modal-card" :class="modalToneClass">
           <div class="modal-header">
-            <div>
+            <div class="modal-header__title">
               <h2 id="quick-record-title">{{ editingCalibration ? "编辑校准明细" : ledger.recordPreset?.editId ? "编辑流水" : "记一笔" }}</h2>
-              <p>{{ ledger.recordPreset?.book || ledger.currentBook }}</p>
+              <span class="modal-header__book">{{ ledger.recordPreset?.book || ledger.currentBook }}</span>
             </div>
-            <button
-              type="button"
-              class="icon-close"
-              aria-label="关闭弹窗"
-              @click="ledger.closeRecordModal()"
-            >
-              <Close theme="outline" size="16" :stroke-width="3.2" />
-            </button>
+            <div class="modal-header__actions">
+              <div class="shortcut-wrap" ref="shortcutWrapRef">
+                <button
+                  type="button"
+                  class="icon-help"
+                  :class="{ 'is-open': shortcutHelpOpen }"
+                  aria-label="查看快捷键"
+                  :aria-expanded="shortcutHelpOpen"
+                  title="快捷键说明"
+                  @click="toggleShortcutHelp"
+                >
+                  ?
+                </button>
+                <Transition name="picker-pop">
+                  <div v-if="shortcutHelpOpen" class="shortcut-popover" role="tooltip">
+                    <div class="shortcut-popover__title">快捷操作</div>
+                    <div class="shortcut-popover__row"><span>切换类型</span><span class="shortcut-keys"><kbd>Alt</kbd>+<kbd>1~4</kbd></span></div>
+                    <div class="shortcut-popover__row"><span>数字小键盘</span><span class="shortcut-keys"><kbd>Alt</kbd>+<kbd>K</kbd></span></div>
+                    <div class="shortcut-popover__row"><span>选择日期</span><span class="shortcut-keys"><kbd>Alt</kbd>+<kbd>D</kbd></span></div>
+                    <div class="shortcut-popover__row"><span>保存账单</span><span class="shortcut-keys"><kbd>{{ isMac ? "⌘" : "Ctrl" }}</kbd>+<kbd>Enter</kbd></span></div>
+                    <div class="shortcut-popover__row"><span>关闭弹窗</span><span class="shortcut-keys"><kbd>Esc</kbd></span></div>
+                  </div>
+                </Transition>
+              </div>
+              <button
+                type="button"
+                class="icon-close"
+                aria-label="关闭弹窗"
+                @click="ledger.closeRecordModal()"
+              >
+                <Close theme="outline" size="15" :stroke-width="3.2" />
+              </button>
+            </div>
           </div>
 
           <form class="modal-form" @submit.prevent="submitRecord">
@@ -584,7 +609,7 @@
                     <CategoryIcon
                       :icon="cat.icon"
                       :tone="form.type === 0 ? 'expense' : 'income'"
-                      :size="20"
+                      :size="16"
                     />
                     <span>{{ cat.name }}</span>
                   </button>
@@ -797,43 +822,73 @@
               </label>
             </div>
 
-            <!-- 报销与统计口径选项（仅收支模式显示） -->
-            <div v-if="!isFlowMode && !editingCalibration" class="record-flags">
-              <label v-if="form.type === 0" class="flag-chip" :class="{ 'is-checked': form.reimbursable }">
-                <input v-model="form.reimbursable" type="checkbox" />
-                <span>标记为待报销</span>
-                <small>入账至支出明细并同步到报销管理</small>
-              </label>
-              <label class="flag-chip" :class="{ 'is-checked': form.excludeFromReports }">
-                <input v-model="form.excludeFromReports" type="checkbox" />
-                <span>不计入收支统计</span>
-                <small>保留余额变动，不计入月报与预算</small>
-              </label>
-            </div>
+            <!-- 收敛式辅助属性栏：待报销 / 不计入统计 / 标签按需展开 -->
+            <div v-if="(!isFlowMode && !editingCalibration) || ledger.tags.length" class="extra-options-block">
+              <div class="extra-options-bar">
+                <div v-if="!isFlowMode && !editingCalibration" class="flag-group">
+                  <label
+                    v-if="form.type === 0"
+                    class="flag-pill"
+                    :class="{ 'is-checked': form.reimbursable }"
+                    title="入账至支出明细并同步到报销管理"
+                  >
+                    <input v-model="form.reimbursable" type="checkbox" />
+                    <span>待报销</span>
+                  </label>
+                  <label
+                    class="flag-pill"
+                    :class="{ 'is-checked': form.excludeFromReports }"
+                    title="保留余额变动，不计入月报与预算"
+                  >
+                    <input v-model="form.excludeFromReports" type="checkbox" />
+                    <span>不计入统计</span>
+                  </label>
+                </div>
 
-            <!-- 通用标签（跨账本通用，支持多选） -->
-            <div v-if="ledger.tags.length" class="tag-picker-block">
-              <div class="tag-picker-head">
-                <span class="field-label">标签（可多选 · 全账本通用）</span>
-                <span v-if="form.tags.length" class="tag-picker-count tnum">
-                  已选 {{ form.tags.length }} 个
-                  <button type="button" class="tag-clear-btn" @click="form.tags = []">清空</button>
-                </span>
-              </div>
-              <div class="tag-picker-list" role="group" aria-label="选择通用标签">
                 <button
-                  v-for="tag in ledger.tags"
-                  :key="tag.id"
+                  v-if="ledger.tags.length"
                   type="button"
-                  class="tag-pill"
-                  :class="{ 'is-active': form.tags.includes(tag.name) }"
-                  :style="{ '--tag-color': tag.color }"
-                  :aria-pressed="form.tags.includes(tag.name)"
-                  @click="toggleTag(tag.name)"
+                  class="tags-toggle-btn"
+                  :class="{ 'is-open': tagsDrawerOpen, 'has-tags': form.tags.length > 0 }"
+                  :aria-expanded="tagsDrawerOpen"
+                  @click="tagsDrawerOpen = !tagsDrawerOpen"
                 >
-                  <span class="tag-pill__dot" />
-                  <span>{{ tag.name }}</span>
+                  <span>标签</span>
+                  <span v-if="form.tags.length" class="tags-toggle-badge tnum">{{ form.tags.length }}</span>
+                  <Down
+                    theme="outline"
+                    size="11"
+                    :stroke-width="3.2"
+                    class="tags-toggle-chevron"
+                    :class="{ 'is-rotated': tagsDrawerOpen }"
+                  />
                 </button>
+              </div>
+
+              <div v-if="ledger.tags.length && tagsDrawerOpen" class="tag-picker-drawer">
+                <div class="tag-picker-list" role="group" aria-label="选择通用标签">
+                  <button
+                    v-for="tag in ledger.tags"
+                    :key="tag.id"
+                    type="button"
+                    class="tag-pill"
+                    :class="{ 'is-active': form.tags.includes(tag.name) }"
+                    :style="{ '--tag-color': tag.color }"
+                    :aria-pressed="form.tags.includes(tag.name)"
+                    @click="toggleTag(tag.name)"
+                  >
+                    <span class="tag-pill__dot" />
+                    <span>{{ tag.name }}</span>
+                  </button>
+                  <button
+                    v-if="form.tags.length"
+                    type="button"
+                    class="tag-clear-btn"
+                    @click="form.tags = []"
+                  >
+                    清空
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -842,13 +897,6 @@
             </p>
             <p v-if="templateSavedNotice" class="record-template-notice" role="status">{{ templateSavedNotice }}</p>
             <p v-if="submitError" class="record-submit-error" role="alert">{{ submitError }}</p>
-            <div class="kbd-hint-bar" aria-hidden="true">
-              <span><kbd>Alt</kbd>+<kbd>1~4</kbd> 类型</span>
-              <span><kbd>Alt</kbd>+<kbd>K</kbd> 小键盘</span>
-              <span><kbd>Alt</kbd>+<kbd>D</kbd> 日期</span>
-              <span><kbd>{{ isMac ? "⌘" : "Ctrl" }}</kbd>+<kbd>Enter</kbd> 保存</span>
-              <span><kbd>Esc</kbd> 关闭</span>
-            </div>
             <div class="modal-footer">
               <button
                 v-if="!editingCalibration"
@@ -909,6 +957,9 @@ function loadKeypadPreference(): boolean {
 }
 
 const keypadOpen = ref<boolean>(loadKeypadPreference());
+const tagsDrawerOpen = ref(false);
+const shortcutHelpOpen = ref(false);
+const shortcutWrapRef = ref<HTMLElement | null>(null);
 const amountInputRef = ref<HTMLInputElement | null>(null);
 const nameInputRef = ref<HTMLInputElement | null>(null);
 const currencyTriggerRef = ref<HTMLButtonElement | null>(null);
@@ -934,6 +985,14 @@ function setCategoryChipRef(el: unknown, index: number) {
 
 function setSubCatPillRef(el: unknown, index: number) {
   subCatPillRefs.value[index] = el instanceof HTMLButtonElement ? el : null;
+}
+
+function toggleShortcutHelp() {
+  const next = !shortcutHelpOpen.value;
+  currencyMenuOpen.value = false;
+  activeAccountMenu.value = null;
+  datePickerOpen.value = false;
+  shortcutHelpOpen.value = next;
 }
 
 function toggleKeypad() {
@@ -1388,6 +1447,7 @@ function scrollHighlightedIntoView(container: HTMLElement | null) {
 function openAccountMenu(menu: Exclude<AccountMenuKey, null>) {
   datePickerOpen.value = false;
   currencyMenuOpen.value = false;
+  shortcutHelpOpen.value = false;
   activeAccountMenu.value = menu;
   const selectedName = menu === "to" ? form.toAccount : menu === "debt" ? form.debtAccount : form.account;
   const idx = activeAccountOptions.value.findIndex((item) => item.name === selectedName);
@@ -1413,6 +1473,7 @@ function openAccountMenuByKey(menu: Exclude<AccountMenuKey, null>) {
 function openCurrencyMenu() {
   datePickerOpen.value = false;
   activeAccountMenu.value = null;
+  shortcutHelpOpen.value = false;
   currencyMenuOpen.value = true;
   const idx = ledger.exchangeRates.findIndex((r) => r.code === form.currency);
   currencyActiveIdx.value = idx >= 0 ? idx : 0;
@@ -1497,6 +1558,7 @@ function swapTransferAccounts() {
 function openDatePicker() {
   activeAccountMenu.value = null;
   currencyMenuOpen.value = false;
+  shortcutHelpOpen.value = false;
   const [y, m] = form.date.split("-").map(Number);
   if (y && m) {
     pickerYear.value = y;
@@ -1876,6 +1938,11 @@ function handleKeydown(event: KeyboardEvent) {
   }
 
   if (event.key === "Escape") {
+    if (shortcutHelpOpen.value) {
+      event.preventDefault();
+      shortcutHelpOpen.value = false;
+      return;
+    }
     event.preventDefault();
     ledger.closeRecordModal();
   }
@@ -1883,6 +1950,9 @@ function handleKeydown(event: KeyboardEvent) {
 
 function handleDocumentClick(event: MouseEvent) {
   const target = event.target as Node;
+  if (shortcutHelpOpen.value && shortcutWrapRef.value && !shortcutWrapRef.value.contains(target)) {
+    shortcutHelpOpen.value = false;
+  }
   const menuRefMap: Record<Exclude<AccountMenuKey, null>, typeof singleWrapRef> = {
     single: singleWrapRef,
     from: fromWrapRef,
@@ -1920,10 +1990,12 @@ watch(
     datePickerOpen.value = false;
     activeAccountMenu.value = null;
     currencyMenuOpen.value = false;
+    shortcutHelpOpen.value = false;
     if (!open) return;
     submitError.value = "";
     templateSavedNotice.value = "";
     const preset = ledger.recordPreset;
+    tagsDrawerOpen.value = Boolean(preset?.tags?.length);
     currencySelected.value = Boolean(preset?.editId);
     customRateText.value = null;
     customTransferRate.value = null;
@@ -2205,48 +2277,126 @@ function submitRecord() {
   cursor: pointer;
 }
 
-.record-flags {
+.extra-options-block {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 8px;
 }
 
-.flag-chip {
-  flex: 1 1 180px;
+.extra-options-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.flag-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  padding: 7px 10px;
-  border-radius: 10px;
+}
+
+.flag-pill {
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--ht-radius-pill);
   border: 1px solid var(--ht-line);
   background: var(--ht-surface-subtle);
-  font-size: 12.5px;
-  color: var(--ht-ink);
+  color: var(--ht-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 
   input {
     margin: 0;
+    width: 13px;
+    height: 13px;
     accent-color: var(--modal-tone, var(--ht-accent));
+    cursor: pointer;
   }
 
-  small {
-    width: 100%;
-    padding-left: 20px;
-    font-size: 11px;
-    color: var(--ht-ink-muted);
+  &:hover {
+    border-color: var(--ht-line-strong);
+    color: var(--ht-ink);
   }
 
   &.is-checked {
     border-color: var(--modal-tone-border, var(--ht-accent-border));
     background: var(--modal-tone-bg, var(--ht-accent-soft));
+    color: var(--modal-tone-text, var(--ht-accent));
+    font-weight: 600;
   }
+}
+
+.tags-toggle-btn {
+  margin-left: auto;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--ht-radius-pill);
+  border: 1px solid var(--ht-line);
+  background: var(--ht-surface);
+  color: var(--ht-ink-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    border-color: var(--ht-line-strong);
+    color: var(--ht-ink);
+  }
+
+  &.has-tags,
+  &.is-open {
+    border-color: var(--modal-tone-border, var(--ht-accent-border));
+    background: var(--modal-tone-bg, var(--ht-accent-soft));
+    color: var(--modal-tone-text, var(--ht-accent));
+  }
+}
+
+.tags-toggle-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--modal-tone, var(--ht-accent));
+  color: var(--modal-tone-btn-ink, #ffffff);
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tags-toggle-chevron {
+  display: inline-flex;
+  transition: transform 0.16s ease;
+
+  &.is-rotated {
+    transform: rotate(180deg);
+  }
+}
+
+.tag-picker-drawer {
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: var(--ht-surface-subtle);
+  border: 1px solid var(--ht-line);
 }
 
 .btn-template {
   margin-right: auto;
-  height: 38px;
+  height: 36px;
   padding: 0 13px;
   border-radius: 10px;
   border: 1px dashed var(--ht-line-strong);
@@ -2265,11 +2415,12 @@ function submitRecord() {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  padding: 20px;
+  padding: 16px;
   background: rgba(20, 21, 24, 0.28);
   backdrop-filter: blur(6px);
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   z-index: 100;
   overflow-y: auto;
 }
@@ -2282,12 +2433,13 @@ function submitRecord() {
   --modal-tone-btn-ink: #ffffff;
   --modal-tone-text: var(--ht-money-expense);
 
+  margin: auto;
   width: 100%;
-  max-width: 472px;
+  max-width: 516px;
   background: var(--ht-surface);
   border: 1px solid var(--ht-line);
   border-radius: var(--ht-radius-xl);
-  padding: 22px 24px 24px;
+  padding: 18px 20px 18px;
   box-shadow: 0 24px 60px rgba(20, 21, 24, 0.16), 0 2px 8px rgba(20, 21, 24, 0.06);
   display: flex;
   flex-direction: column;
@@ -2322,31 +2474,124 @@ function submitRecord() {
 
 .modal-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 14px;
+  gap: 12px;
+  padding-bottom: 11px;
   border-bottom: 1px solid var(--ht-line);
+}
+
+.modal-header__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 
   h2 {
     margin: 0;
-    font-size: 17px;
+    font-size: 16.5px;
     font-weight: 700;
     color: var(--ht-ink);
   }
+}
 
-  p {
-    margin: 2px 0 0;
-    font-size: 12px;
-    color: var(--ht-ink-muted);
+.modal-header__book {
+  padding: 1px 8px;
+  border-radius: var(--ht-radius-pill);
+  background: var(--ht-surface-subtle);
+  border: 1px solid var(--ht-line);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ht-ink-secondary);
+}
+
+.modal-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut-wrap {
+  position: relative;
+}
+
+.icon-help {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--ht-line);
+  border-radius: 8px;
+  background: var(--ht-surface);
+  color: var(--ht-ink-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+
+  &:hover,
+  &.is-open {
+    background: var(--ht-surface-subtle);
+    border-color: var(--ht-line-strong);
+    color: var(--ht-ink);
+  }
+}
+
+.shortcut-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 210px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--ht-surface);
+  border: 1px solid var(--ht-line);
+  box-shadow: var(--ht-shadow-float);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-popover__title {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ht-ink-muted);
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--ht-line);
+}
+
+.shortcut-popover__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ht-ink-secondary);
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+
+  kbd {
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--ht-line-strong);
+    background: var(--ht-surface-subtle);
+    color: var(--ht-ink);
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 650;
   }
 }
 
 .icon-close {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: 1px solid var(--ht-line);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--ht-surface);
   color: var(--ht-ink-secondary);
   display: grid;
@@ -2363,32 +2608,32 @@ function submitRecord() {
 .modal-form {
   display: flex;
   flex-direction: column;
-  gap: 15px;
-  padding-top: 16px;
+  gap: 11px;
+  padding-top: 12px;
 }
 
 .tab-stage {
-  min-height: 282px;
+  min-height: 222px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .category-stage {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 9px;
 }
 
 .subcat-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .subcat-pill {
-  height: 28px;
-  padding: 0 10px 0 8px;
+  height: 26px;
+  padding: 0 9px 0 7px;
   border-radius: var(--ht-radius-pill);
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
@@ -2460,9 +2705,9 @@ function submitRecord() {
 .amount-box {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 13px 16px;
-  border-radius: 14px;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 13px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
   transition: border-color 0.16s ease;
@@ -2705,7 +2950,7 @@ function submitRecord() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 30px;
+  min-height: 22px;
   font-size: 11px;
   color: var(--ht-ink-secondary);
   white-space: nowrap;
@@ -2773,7 +3018,7 @@ function submitRecord() {
 }
 
 .amount-box__currency {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 650;
 }
 
@@ -2782,7 +3027,8 @@ function submitRecord() {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 31px;
+  font-size: 27px;
+  line-height: 1.15;
   font-weight: 700;
   letter-spacing: -0.02em;
   appearance: textfield;
@@ -2855,12 +3101,12 @@ function submitRecord() {
 .field-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
 .field-label {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ht-ink-secondary);
 }
@@ -2868,21 +3114,23 @@ function submitRecord() {
 .category-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
+  gap: 6px;
 }
 
 .cat-chip {
-  display: flex;
-  flex-direction: column;
+  height: 34px;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 8px 6px;
-  border-radius: 10px;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 9px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
   color: var(--ht-ink-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
+  white-space: nowrap;
   transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 
   &:hover {
@@ -3314,7 +3562,7 @@ function submitRecord() {
 }
 
 .modal-footer {
-  padding-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--ht-line);
   display: flex;
   align-items: center;
@@ -3333,7 +3581,7 @@ function submitRecord() {
 }
 
 .btn-secondary {
-  height: 38px;
+  height: 36px;
   border-radius: 10px;
   border: 1px solid var(--ht-line);
   background: var(--ht-surface);
@@ -3349,7 +3597,7 @@ function submitRecord() {
 }
 
 .btn-submit {
-  height: 38px;
+  height: 36px;
   border-radius: 10px;
   border: 0;
   background: var(--modal-tone);
@@ -3383,37 +3631,18 @@ function submitRecord() {
   }
 }
 
-.tag-picker-block {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.tag-picker-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tag-picker-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--modal-tone-text);
-  font-weight: 600;
-}
-
 .tag-clear-btn {
-  padding: 0;
+  height: 26px;
+  padding: 0 8px;
   border: 0;
+  border-radius: var(--ht-radius-pill);
   background: transparent;
   color: var(--ht-ink-muted);
   font-size: 11px;
   cursor: pointer;
 
   &:hover {
+    background: var(--ht-surface);
     color: var(--ht-ink);
   }
 }
@@ -3460,41 +3689,6 @@ function submitRecord() {
   flex: none;
 }
 
-.kbd-hint-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px 12px;
-  font-size: 10.5px;
-  color: var(--ht-ink-muted);
-  line-height: 1.4;
-  user-select: none;
-
-  span {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-  }
-
-  kbd {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 17px;
-    height: 17px;
-    padding: 0 4px;
-    border-radius: 4px;
-    border: 1px solid var(--ht-line-strong);
-    background: var(--ht-surface-subtle);
-    color: var(--ht-ink-secondary);
-    font-family: inherit;
-    font-size: 10px;
-    font-weight: 600;
-    line-height: 1;
-  }
-}
-
 .keypad-slide-enter-active,
 .keypad-slide-leave-active {
   transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
@@ -3519,18 +3713,26 @@ function submitRecord() {
 }
 
 @media (max-width: 640px) {
-  .kbd-hint-bar {
+  .shortcut-wrap {
     display: none;
   }
 }
 
 @media (max-width: 520px) {
+  .modal-backdrop {
+    padding: 10px;
+  }
+
   .modal-card {
-    padding: 18px;
+    padding: 16px;
+  }
+
+  .category-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .tab-stage {
-    min-height: 348px;
+    min-height: 248px;
   }
 
   .field-row {
