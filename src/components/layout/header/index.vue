@@ -56,7 +56,8 @@
           v-model="ledger.searchQuery"
           type="text"
           class="search-pill__input"
-          placeholder="搜索账单（/ 聚焦，回车查全量）"
+          placeholder="搜索账单（/ 聚焦）"
+          title="搜索账单（按 / 聚焦，回车查全量）"
           aria-label="搜索账单"
           @focus="searchFocused = true"
           @blur="searchFocused = false"
@@ -91,12 +92,13 @@
       <div class="popover-wrap" ref="bookWrapRef">
         <button
           type="button"
-          class="tool-btn"
+          class="tool-btn tool-btn--book"
+          :title="`切换账本（当前：${ledger.currentBook}）`"
           :aria-expanded="bookMenuOpen"
           @click="toggleBookMenu"
         >
           <BookOpen theme="outline" size="14" :stroke-width="3.2" />
-          <span class="hide-md">{{ ledger.currentBook }}</span>
+          <span class="hide-md book-label">{{ ledger.currentBook }}</span>
         </button>
         <div v-if="bookMenuOpen" class="dropdown-panel">
           <div class="dropdown-panel__title">选择账本</div>
@@ -118,7 +120,7 @@
       <div class="popover-wrap" ref="tplWrapRef">
         <button
           type="button"
-          class="tool-btn"
+          class="tool-btn tool-btn--tpl"
           title="记账模板"
           :aria-expanded="templateMenuOpen"
           @click="toggleTemplateMenu"
@@ -468,6 +470,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -586,9 +589,18 @@ onUnmounted(() => {
   border-radius: 11px;
   background: var(--ht-surface-subtle);
   border: 1px solid var(--ht-line);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .top-nav__item {
+  flex: none;
   height: 30px;
   padding: 0 11px;
   border-radius: 8px;
@@ -621,23 +633,27 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .search-pill {
   display: flex;
   align-items: center;
   gap: 7px;
-  width: 220px;
+  flex: 0 1 210px;
+  width: 210px;
+  min-width: 112px;
   height: 36px;
   padding: 0 11px;
   border-radius: 10px;
   background: var(--ht-surface);
   border: 1px solid var(--ht-line);
-  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), flex-basis 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, box-shadow 0.16s ease;
 
   &.is-focused {
-    width: 270px;
+    flex-basis: 250px;
+    width: 250px;
     border-color: var(--ht-line-strong);
     box-shadow: 0 0 0 3px rgba(20, 21, 24, 0.05);
   }
@@ -681,6 +697,14 @@ onUnmounted(() => {
 
 .popover-wrap {
   position: relative;
+  flex: none;
+}
+
+.book-label {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tool-btn {
@@ -706,6 +730,7 @@ onUnmounted(() => {
 }
 
 .record-cta {
+  flex: none;
   height: 36px;
   padding: 0 14px;
   display: inline-flex;
@@ -765,6 +790,7 @@ onUnmounted(() => {
 }
 
 .tool-btn--icon {
+  flex: none;
   padding: 0;
   width: 34px;
   justify-content: center;
@@ -955,32 +981,139 @@ onUnmounted(() => {
   color: var(--ht-money-expense);
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1360px) {
+  .topbar {
+    padding: 0 20px;
+    gap: 12px;
+  }
+
+  .topbar__left {
+    gap: 10px;
+  }
+
+  .top-nav__item {
+    padding: 0 9px;
+    gap: 5px;
+  }
+
+  .topbar__right {
+    gap: 6px;
+  }
+
+  .search-pill {
+    flex-basis: 176px;
+    width: 176px;
+
+    &.is-focused {
+      flex-basis: 208px;
+      width: 208px;
+    }
+  }
+}
+
+@media (max-width: 1220px) {
+  .topbar {
+    padding: 0 18px;
+    gap: 10px;
+  }
+
   .hide-lg {
     display: none;
   }
 
+  .tool-btn--tpl {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .top-nav__item {
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12.5px;
+  }
+
+  .record-cta {
+    padding: 0 11px;
+  }
+
   .search-pill {
-    width: 165px;
+    flex-basis: 156px;
+    width: 156px;
 
     &.is-focused {
-      width: 205px;
+      flex-basis: 184px;
+      width: 184px;
     }
+  }
+}
+
+@media (max-width: 1120px) {
+  .hide-md {
+    display: none;
+  }
+
+  .tool-btn--book {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
   }
 }
 
 @media (max-width: 1060px) {
   .topbar {
-    padding: 0 18px;
+    padding: 0 16px;
+    gap: 10px;
   }
 
-  .hide-md {
+  .topbar__left {
+    gap: 8px;
+  }
+
+  .brand__meta {
     display: none;
   }
 
   .top-nav__item {
-    padding: 0 8px;
+    padding: 0 7px;
+    gap: 4px;
     font-size: 12.5px;
+  }
+
+  .tool-btn {
+    height: 34px;
+  }
+
+  .tool-btn--tpl,
+  .tool-btn--book,
+  .tool-btn--icon {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .record-cta {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+
+  .search-pill {
+    height: 34px;
+    flex-basis: 148px;
+    width: 148px;
+
+    &.is-focused {
+      flex-basis: 172px;
+      width: 172px;
+    }
+  }
+}
+
+@media (max-width: 940px) {
+  .top-nav__item :deep(svg) {
+    display: none;
   }
 }
 
@@ -989,6 +1122,10 @@ onUnmounted(() => {
     padding: 10px 12px;
     flex-wrap: wrap;
     gap: 8px 6px;
+  }
+
+  .brand__meta {
+    display: flex;
   }
 
   .brand-sep,
@@ -1010,8 +1147,11 @@ onUnmounted(() => {
     height: 32px;
   }
 
+  .tool-btn--tpl,
+  .tool-btn--book,
   .tool-btn--icon {
     width: 32px;
+    height: 32px;
     padding: 0;
   }
 
@@ -1030,11 +1170,13 @@ onUnmounted(() => {
 
   .search-pill {
     order: 10;
+    height: 36px;
     width: 100%;
     flex: 1 0 100%;
 
     &.is-focused {
       width: 100%;
+      flex-basis: 100%;
     }
   }
 }

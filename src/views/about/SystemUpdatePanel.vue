@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from "vue";
 import { Refresh, UploadOne, CheckOne, Attention } from "@icon-park/vue-next";
 import WalletDialog from "@/components/wallet/WalletDialog.vue";
-import WalletPanel from "@/components/wallet/WalletPanel.vue";
 import { useSystemUpdate } from "@/composables/useSystemUpdate";
 import { isMockMode } from "@/mock";
 import pkg from "../../../package.json";
@@ -70,130 +69,121 @@ onMounted(() => {
 </script>
 
 <template>
-  <WalletPanel
-    title="版本检测与一键更新"
-    subtitle="自动比对 GitHub 最新发布标签，支持在浏览器中触发后端升级"
-  >
-    <div v-if="isMockMode" class="update-muted">
-      当前为前端 Mock 演示模式，未连接本地后端服务。通过 <code>install.sh</code> 部署完整版后即可自动检测版本并一键升级。
-    </div>
-
-    <div v-else class="update-shell">
-      <div class="update-top">
-        <div class="update-meta">
-          <div class="update-ver-row">
-            <span class="ver-chip ver-chip--current tnum">当前 v{{ currentVersion }}</span>
-            <template v-if="info?.latestTag">
-              <span class="ver-arrow" aria-hidden="true">→</span>
-              <span
-                class="ver-chip tnum"
-                :class="hasUpdate ? 'ver-chip--new' : 'ver-chip--latest'"
-              >
-                {{ hasUpdate ? `最新 ${info.latestTag}` : `已是最新 ${info.latestTag}` }}
-              </span>
-            </template>
-            <span v-if="info?.serviceManager" class="mgr-tag">{{ serviceLabel }}</span>
-          </div>
-
-          <p class="update-sub">
-            最近检测：{{ formatDateTime(info?.checkedAt) }}
-            <template v-if="info?.publishedAt">
-              · 发布于 {{ formatDateTime(info.publishedAt) }}
-            </template>
-            <template v-if="info?.releaseUrl">
-              ·
-              <a :href="info.releaseUrl" target="_blank" rel="noopener noreferrer" class="update-link">
-                查看 GitHub Release
-              </a>
-            </template>
-          </p>
+  <div v-if="!isMockMode" class="update-inline">
+    <div class="update-top">
+      <div class="update-meta">
+        <div class="update-ver-row">
+          <span class="update-label">在线更新</span>
+          <template v-if="info?.latestTag">
+            <span
+              class="ver-chip tnum"
+              :class="hasUpdate ? 'ver-chip--new' : 'ver-chip--latest'"
+            >
+              {{ hasUpdate ? `发现新版 ${info.latestTag}` : `已是最新 ${info.latestTag}` }}
+            </span>
+          </template>
+          <span v-else class="ver-chip ver-chip--current tnum">v{{ currentVersion }}</span>
+          <span v-if="info?.serviceManager" class="mgr-tag">{{ serviceLabel }}</span>
         </div>
 
-        <div class="update-actions">
-          <button
-            type="button"
-            class="up-btn up-btn--ghost"
-            :disabled="checking || loading || isUpdating"
-            @click="checkNow"
-          >
-            <Refresh theme="outline" size="14" :stroke-width="3.2" :class="{ 'is-spin': checking || loading }" />
-            <span>{{ checking ? "检测中..." : "检查更新" }}</span>
-          </button>
-
-          <button
-            v-if="hasUpdate && info?.canSelfUpdate && !updatedReadyReload"
-            type="button"
-            class="up-btn up-btn--primary"
-            :disabled="isUpdating || checking"
-            @click="confirmOpen = true"
-          >
-            <UploadOne theme="outline" size="14" :stroke-width="3.2" />
-            <span>{{ isUpdating ? "正在更新..." : `一键更新到 ${info.latestTag}` }}</span>
-          </button>
-
-          <button
-            v-if="updatedReadyReload"
-            type="button"
-            class="up-btn up-btn--success"
-            @click="reloadApp"
-          >
-            <CheckOne theme="outline" size="14" :stroke-width="3.2" />
-            <span>更新完成 · 立即刷新</span>
-          </button>
-        </div>
+        <p class="update-sub">
+          最近检测：{{ formatDateTime(info?.checkedAt) }}
+          <template v-if="info?.publishedAt">
+            · 发布于 {{ formatDateTime(info.publishedAt) }}
+          </template>
+          <template v-if="info?.releaseUrl">
+            ·
+            <a :href="info.releaseUrl" target="_blank" rel="noopener noreferrer" class="update-link">
+              GitHub Release
+            </a>
+          </template>
+        </p>
       </div>
 
-      <!-- 检测失败或环境限制提示 -->
-      <div v-if="errorMessage || info?.checkError" class="update-banner update-banner--warn">
-        <Attention theme="outline" size="15" :stroke-width="3.2" />
-        <span>{{ errorMessage || info?.checkError }}</span>
-      </div>
-
-      <div v-if="hasUpdate && info && !info.canSelfUpdate && info.disabledReason" class="update-banner update-banner--info">
-        <Attention theme="outline" size="15" :stroke-width="3.2" />
-        <span>{{ info.disabledReason }}（可在服务器终端执行 <code>./deploy.sh {{ info.latestTag }}</code> 手动更新）</span>
-      </div>
-
-      <!-- 实时更新状态条 -->
-      <div
-        v-if="isUpdating || reconnecting || updatedReadyReload || info?.job.status === 'manual_restart_required' || info?.job.status === 'failed'"
-        class="update-banner"
-        :class="{
-          'update-banner--running': isUpdating || reconnecting,
-          'update-banner--ok': updatedReadyReload || info?.job.status === 'manual_restart_required',
-          'update-banner--warn': info?.job.status === 'failed' && !isUpdating,
-        }"
-      >
-        <span class="status-dot" :class="{ 'is-pulse': isUpdating || reconnecting }" />
-        <span class="status-text">
-          <template v-if="updatedReadyReload">
-            新版本 v{{ info?.currentVersion }} 已启动并恢复响应，点击右侧「立即刷新」即可加载新界面。
-          </template>
-          <template v-else-if="reconnecting">
-            服务正在平滑重启中，正在自动重连并等待新版本恢复响应...
-          </template>
-          <template v-else>
-            {{ info?.job.message || "正在执行更新..." }}
-          </template>
-        </span>
+      <div class="update-actions">
         <button
-          v-if="info?.job.logTail"
           type="button"
-          class="log-toggle"
-          @click="showLog = !showLog"
+          class="up-btn up-btn--ghost"
+          :disabled="checking || loading || isUpdating"
+          @click="checkNow"
         >
-          {{ showLog ? "收起日志" : "查看日志" }}
+          <Refresh theme="outline" size="14" :stroke-width="3.2" :class="{ 'is-spin': checking || loading }" />
+          <span>{{ checking ? "检测中..." : "检查更新" }}</span>
+        </button>
+
+        <button
+          v-if="hasUpdate && info?.canSelfUpdate && !updatedReadyReload"
+          type="button"
+          class="up-btn up-btn--primary"
+          :disabled="isUpdating || checking"
+          @click="confirmOpen = true"
+        >
+          <UploadOne theme="outline" size="14" :stroke-width="3.2" />
+          <span>{{ isUpdating ? "正在更新..." : `一键更新到 ${info.latestTag}` }}</span>
+        </button>
+
+        <button
+          v-if="updatedReadyReload"
+          type="button"
+          class="up-btn up-btn--success"
+          @click="reloadApp"
+        >
+          <CheckOne theme="outline" size="14" :stroke-width="3.2" />
+          <span>更新完成 · 立即刷新</span>
         </button>
       </div>
+    </div>
 
-      <!-- 更新日志预览 -->
-      <pre v-if="showLog && info?.job.logTail" class="update-log tnum">{{ info.job.logTail }}</pre>
+    <!-- 检测失败或环境限制提示 -->
+    <div v-if="errorMessage || info?.checkError" class="update-banner update-banner--warn">
+      <Attention theme="outline" size="15" :stroke-width="3.2" />
+      <span>{{ errorMessage || info?.checkError }}</span>
+    </div>
 
-      <!-- Release Notes 摘要 -->
-      <div v-if="info?.releaseNotes" class="release-notes">
-        <div class="release-notes__title">版本说明（{{ info.latestTag }}）</div>
-        <pre class="release-notes__body">{{ info.releaseNotes }}</pre>
-      </div>
+    <div v-if="hasUpdate && info && !info.canSelfUpdate && info.disabledReason" class="update-banner update-banner--info">
+      <Attention theme="outline" size="15" :stroke-width="3.2" />
+      <span>{{ info.disabledReason }}（可在服务器终端执行 <code>./deploy.sh {{ info.latestTag }}</code> 手动更新）</span>
+    </div>
+
+    <!-- 实时更新状态条 -->
+    <div
+      v-if="isUpdating || reconnecting || updatedReadyReload || info?.job.status === 'manual_restart_required' || info?.job.status === 'failed'"
+      class="update-banner"
+      :class="{
+        'update-banner--running': isUpdating || reconnecting,
+        'update-banner--ok': updatedReadyReload || info?.job.status === 'manual_restart_required',
+        'update-banner--warn': info?.job.status === 'failed' && !isUpdating,
+      }"
+    >
+      <span class="status-dot" :class="{ 'is-pulse': isUpdating || reconnecting }" />
+      <span class="status-text">
+        <template v-if="updatedReadyReload">
+          新版本 v{{ info?.currentVersion }} 已启动并恢复响应，点击右侧「立即刷新」即可加载新界面。
+        </template>
+        <template v-else-if="reconnecting">
+          服务正在平滑重启中，正在自动重连并等待新版本恢复响应...
+        </template>
+        <template v-else>
+          {{ info?.job.message || "正在执行更新..." }}
+        </template>
+      </span>
+      <button
+        v-if="info?.job.logTail"
+        type="button"
+        class="log-toggle"
+        @click="showLog = !showLog"
+      >
+        {{ showLog ? "收起日志" : "查看日志" }}
+      </button>
+    </div>
+
+    <!-- 更新日志预览 -->
+    <pre v-if="showLog && info?.job.logTail" class="update-log tnum">{{ info.job.logTail }}</pre>
+
+    <!-- Release Notes 摘要 -->
+    <div v-if="hasUpdate && info?.releaseNotes" class="release-notes">
+      <div class="release-notes__title">版本说明（{{ info.latestTag }}）</div>
+      <pre class="release-notes__body">{{ info.releaseNotes }}</pre>
     </div>
 
     <WalletDialog
@@ -214,28 +204,22 @@ onMounted(() => {
         </button>
       </div>
     </WalletDialog>
-  </WalletPanel>
+  </div>
 </template>
 
 <style scoped lang="scss">
-.update-muted {
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--ht-ink-secondary);
-
-  code {
-    padding: 1px 6px;
-    border-radius: 6px;
-    background: var(--ht-surface-subtle);
-    border: 1px solid var(--ht-line);
-    font-size: 12px;
-  }
-}
-
-.update-shell {
+.update-inline {
+  padding-top: 16px;
+  border-top: 1px solid var(--ht-line);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.update-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ht-ink-secondary);
 }
 
 .update-top {
