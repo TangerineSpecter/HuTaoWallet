@@ -203,6 +203,8 @@ npm run db:generate --workspace server # 修改表结构后生成 Drizzle 迁移
 npm run db:migrate --workspace server  # 手动执行数据库迁移
 ```
 
+开发数据库查询、迁移或批处理前，请查阅 [SQLite SQL 与批处理规范](docs/SQLite-SQL与批处理规范.md)。
+
 ---
 
 ## 版本发布

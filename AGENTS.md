@@ -14,6 +14,10 @@ Pinia 状态管理位于 `src/store/`（其中 `src/store/ledger.ts` 维护首�
   - **四类交易数值颜色必须保持全局一致**：支出 `#E8807B`、收入 `#6CDFB7`、转账 `#6D59FE`、还款 `#4CA4FF`。
   - 下拉选择框与日历/时间选择器必须使用符合 `DESIGN.md` 规范的定制组件，禁止裸用浏览器原生 `<select>` 与 `<input type="date">` 弹出面板。
 
+## SQL 与数据处理规范
+
+新增或修改数据库查询、账本资源读写、迁移、批处理及备份恢复时，遵循 [SQLite SQL 与批处理规范](./docs/SQLite-SQL与批处理规范.md)。评审时核对实际扫描范围、JSON 处理量、写事务范围和验证结果。
+
 ## 构建、运行与开发命令
 
 - `npm ci`：根据 `package-lock.json` 安装依赖。
