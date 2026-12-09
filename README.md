@@ -212,6 +212,7 @@ npm run db:migrate --workspace server  # 手动执行数据库迁移
 项目内置 [scripts/release.mjs](scripts/release.mjs) 统一同步系统版本号（`package.json`、`server/package.json`、`package-lock.json` 与 `README.md`）并自动校验、提交、打 Tag 与推送：
 
 ```sh
+npm run release                    # 在终端提示输入版本号或递增类型，直接回车取消
 npm run release -- 0.2.0           # 升级至指定版本，测试构建后提交、打 v0.2.0 标签并推送
 npm run release -- patch           # 按语义化版本自动递增（支持 patch / minor / major）
 npm run release -- 0.2.0 --no-push # 仅本地提交并打标签，暂不推送

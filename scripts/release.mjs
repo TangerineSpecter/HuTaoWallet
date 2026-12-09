@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -22,6 +23,7 @@ function printHelp() {
   console.log(`HuTao Wallet 一键发版与版本同步工具
 
 用法:
+  npm run release                                    # 在终端中提示输入目标版本
   npm run release -- <version|patch|minor|major> [options]
   npm run release -- --check [--expect-tag vX.Y.Z]
 
@@ -213,7 +215,20 @@ function parseArgs(argv) {
   return opts
 }
 
-function main() {
+async function promptTarget(currentVersion) {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    terminal.setPrompt(`当前版本 ${currentVersion}，请输入目标版本或 patch / minor / major（回车取消）：`)
+    terminal.prompt()
+    for await (const line of terminal) {
+      return line.trim()
+    }
+  } finally {
+    terminal.close()
+  }
+}
+
+async function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (opts.help) {
     printHelp()
@@ -225,15 +240,21 @@ function main() {
     return
   }
 
-  if (!opts.target) {
+  if (!opts.target && !process.stdin.isTTY) {
     printHelp()
-    process.exit(1)
+    throw new Error('非交互环境需要指定目标版本或递增类型')
   }
 
   const currentVersion = readJson(FILES.rootPkg).version
-  const nextVersion = ['patch', 'minor', 'major'].includes(opts.target)
-    ? bumpVersion(currentVersion, opts.target)
-    : normalizeVersion(opts.target)
+  const target = opts.target ?? await promptTarget(currentVersion)
+  if (!target) {
+    console.log('已取消发版。')
+    return
+  }
+
+  const nextVersion = ['patch', 'minor', 'major'].includes(target)
+    ? bumpVersion(currentVersion, target)
+    : normalizeVersion(target)
   const tagName = `v${nextVersion}`
 
   console.log(`准备发布版本：${currentVersion} -> ${nextVersion}（Git Tag: ${tagName}）`)
@@ -292,7 +313,7 @@ function main() {
 }
 
 try {
-  main()
+  await main()
 } catch (error) {
   console.error(`\n[release] 失败：${error instanceof Error ? error.message : String(error)}`)
   process.exit(1)
