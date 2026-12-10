@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/TangerineSpecter/HuTaoWallet/releases">
-    <img src="https://img.shields.io/badge/Version-v0.1.0-E06C66?style=flat&logo=gitbook&logoColor=white" alt="HuTao Wallet Version">
+    <img src="https://img.shields.io/badge/Version-v0.1.1-E06C66?style=flat&logo=gitbook&logoColor=white" alt="HuTao Wallet Version">
   </a>
   <a href="https://github.com/TangerineSpecter/HuTaoWallet/releases/latest">
     <img src="https://img.shields.io/github/v/release/TangerineSpecter/HuTaoWallet?display_name=tag&sort=semver&style=flat&logo=github&label=Release&color=6D59FE" alt="GitHub Release">
@@ -58,7 +58,7 @@
 ## 当前系统版本
 
 ```
-0.1.0
+0.1.1
 ```
 
 ## 核心功能
